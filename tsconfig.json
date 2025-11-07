@@ -16,7 +16,8 @@
     "allowUnreachableCode": false,
     "types": [
       "node",
-      "screeps"
+      "screeps",
+      "lodash"
     ]
   },
   "exclude": [

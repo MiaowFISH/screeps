@@ -1,21 +1,17 @@
 declare global {
-  interface Memory {
-
-  }
+  interface Memory {}
 
   interface CreepMemory {
     role?: string;
     room?: string;
     building?: boolean;
     working?: boolean;
-    upgrading?: boolean
+    upgrading?: boolean;
   }
 }
 
-
-
 export enum CreepRole {
-    MINER = "Miner",
-  UPGRADER="Upgrader",
-  BUILDER="Builder"
+  BUILDER = "Builder",
+  UPGRADER = "Upgrader",
+  HARVESTER = "Harvester"
 }
