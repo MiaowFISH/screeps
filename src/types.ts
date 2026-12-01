@@ -15,5 +15,5 @@ declare global {
 export enum CreepRole {
   BUILDER = "Builder",
   UPGRADER = "Upgrader",
-  HARVESTER = "Harvester"
+  HARVESTER = "Harvester",
 }

@@ -1,7 +1,8 @@
-import * as BuilderRole from "role/builder";
-import * as HarvesterRole from "role/harvester";
-import * as UpgraderRole from "role/upgrader";
-import { CreepRole } from "types";
+import * as BuilderRole from "./role/builder.js";
+import * as HarvesterRole from "./role/harvester.js";
+import * as UpgraderRole from "./role/upgrader.js";
+import { CreepRole } from "./types.js";
+import { getCreepBody } from "./utils/body.js";
 
 const Config = {
   // Early game: Focus on resource gathering
@@ -15,7 +16,7 @@ const Config = {
   MAX_UPGRADERS: 2,
 
   // Energy threshold to transition from early to mid game
-  EARLY_GAME_ENERGY_THRESHOLD: 300
+  EARLY_GAME_ENERGY_THRESHOLD: 300,
 };
 
 /**
@@ -56,43 +57,6 @@ function findLeastOccupiedSource(room: Room): string | undefined {
   return leastOccupiedSource?.id;
 }
 
-/**
- * Generate creep body parts based on available energy
- * @param role - The role of the creep (harvester, builder, upgrader)
- * @param energy - Available energy in the room
- * @returns Array of body parts
- */
-function getCreepBody(role: CreepRole, energy: number): BodyPartConstant[] {
-  // Basic body for all roles when energy is low
-  const basicBody: BodyPartConstant[] = [WORK, CARRY, MOVE];
-
-  if (energy >= 550) {
-    // Advanced body for high energy (550+)
-    if (role === CreepRole.HARVESTER) {
-      return [WORK, WORK, CARRY, CARRY, MOVE, MOVE, MOVE];
-    } else if (role === CreepRole.BUILDER) {
-      return [WORK, WORK, WORK, CARRY, CARRY, MOVE, MOVE, MOVE];
-    } else if (role === CreepRole.UPGRADER) {
-      return [WORK, WORK, WORK, WORK, CARRY, MOVE, MOVE];
-    }
-  } else if (energy >= 400) {
-    // Medium body for moderate energy (400-549)
-    if (role === CreepRole.HARVESTER) {
-      return [WORK, WORK, CARRY, MOVE, MOVE];
-    } else if (role === CreepRole.BUILDER) {
-      return [WORK, WORK, CARRY, MOVE, MOVE];
-    } else if (role === CreepRole.UPGRADER) {
-      return [WORK, WORK, WORK, CARRY, MOVE];
-    }
-  } else if (energy >= 300) {
-    // Improved basic body (300-399)
-    return [WORK, WORK, CARRY, MOVE];
-  }
-
-  // Default basic body for low energy (< 300)
-  return basicBody;
-}
-
 export const loop = () => {
   // Automatically delete memory of missing creeps
   for (const name in Memory.creeps) {
@@ -111,7 +75,7 @@ export const loop = () => {
     } else {
       // Priority 2: Repair damaged structures
       const damagedStructures = tower.room.find(FIND_STRUCTURES, {
-        filter: structure => structure.hits < structure.hitsMax
+        filter: (structure) => structure.hits < structure.hitsMax,
       });
 
       if (damagedStructures.length > 0) {
@@ -129,9 +93,9 @@ export const loop = () => {
   // Spawn management - only attempt if spawn is not busy
   const spawn = Game.spawns["Spawn1"];
   if (!spawn.spawning) {
-    const harvesters = _.filter(Game.creeps, creep => creep.memory.role == CreepRole.HARVESTER);
-    const builders = _.filter(Game.creeps, (creep: Creep) => creep.memory.role === CreepRole.BUILDER);
-    const upgraders = _.filter(Game.creeps, (creep: Creep) => creep.memory.role === CreepRole.UPGRADER);
+    const harvesters = _.filter(Game.creeps, (creep) => creep.memory.role === CreepRole.HARVESTER);
+    const builders = _.filter(Game.creeps, (creep) => creep.memory.role === CreepRole.BUILDER);
+    const upgraders = _.filter(Game.creeps, (creep) => creep.memory.role === CreepRole.UPGRADER);
 
     console.log(`Creeps - H:${harvesters.length} B:${builders.length} U:${upgraders.length}`);
 
@@ -151,8 +115,8 @@ export const loop = () => {
       const result = spawn.spawnCreep(body, "Harvester" + Game.time, {
         memory: {
           role: CreepRole.HARVESTER,
-          sourceId: assignedSourceId
-        }
+          sourceId: assignedSourceId,
+        },
       });
       if (result === OK) {
         console.log(`✓ Spawning harvester (source: ${assignedSourceId?.substring(0, 5)}...)`);
@@ -162,7 +126,7 @@ export const loop = () => {
     else if (builders.length < targetBuilders) {
       const body = getCreepBody(CreepRole.BUILDER, room.energyAvailable);
       const result = spawn.spawnCreep(body, `Builder${Game.time}`, {
-        memory: { role: CreepRole.BUILDER }
+        memory: { role: CreepRole.BUILDER },
       });
       if (result === OK) {
         console.log("✓ Spawning builder");
@@ -172,7 +136,7 @@ export const loop = () => {
     else if (upgraders.length < targetUpgraders) {
       const body = getCreepBody(CreepRole.UPGRADER, room.energyAvailable);
       const result = spawn.spawnCreep(body, `Upgrader${Game.time}`, {
-        memory: { role: CreepRole.UPGRADER }
+        memory: { role: CreepRole.UPGRADER },
       });
       if (result === OK) {
         console.log("✓ Spawning upgrader");
@@ -182,12 +146,10 @@ export const loop = () => {
 
   if (Game.spawns["Spawn1"].spawning) {
     var spawningCreep = Game.creeps[Game.spawns["Spawn1"].spawning.name];
-    Game.spawns["Spawn1"].room.visual.text(
-      "🛠️" + spawningCreep.memory.role,
-      Game.spawns["Spawn1"].pos.x + 1,
-      Game.spawns["Spawn1"].pos.y,
-      { align: "left", opacity: 0.8 }
-    );
+    Game.spawns["Spawn1"].room.visual.text("🛠️" + spawningCreep.memory.role, Game.spawns["Spawn1"].pos.x + 1, Game.spawns["Spawn1"].pos.y, {
+      align: "left",
+      opacity: 0.8,
+    });
   }
 
   for (let name in Game.creeps) {
