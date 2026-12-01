@@ -373,6 +373,9 @@ yarn-error.log
 # Screeps local credentials
 screeps.json
 
+# Local map data pulled from the Screeps API
+.cache/map/
+
 # Build artifacts
 tsconfig.temp.json
 *.tsbuildinfo

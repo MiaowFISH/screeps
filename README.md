@@ -40,6 +40,28 @@ bun run lint
 bun run format:check
 ```
 
+## 地图数据
+
+日常只需缓存当前房间和附近区域，供路径、建造和扩张规划离线分析。
+
+```bash
+bun run map:pull --current        # 当前房间 + 3x3（radius 1）
+bun run map:pull --current --radius 2
+bun run map:pull --current --max-age-hours 0   # 忽略缓存年龄，强制重拉
+bun run map:pull --room W22N19 --radius 1      # 指定房间
+bun run map:analyze --current     # 当前房间详情 + 9 房汇总
+bun run map:analyze --current --json
+bun run map:analyze --room W22N19 --radius 1 --compare
+```
+
+缓存在 `.cache/map/<shard>/<room>.json`（已 git 忽略），每个文件包含 2500 字符地形（`y*50+x` 索引，`0` plain / `1` wall / `2` swamp）和 source/controller/mineral 摘要；`_current.json` 记录最近一次 `--current` 拉取时的己方房间列表。
+
+- 增量：缓存文件 `mtime` 在 `--max-age-hours`（默认 24）内就跳过；过期、缺失以及新范围内缺失的邻房会补拉；`--force` 全部重拉。输出统计 `pulled / skipped-fresh / skipped-existing / failed`，其中 `skipped-existing` 是已缓存但不在本次范围内、保持不动的房间；每个处理过的房间都会打印 age。
+- 默认 5 请求/秒，429/5xx 指数退避，单次请求最多重试 3 次。
+- `--all` 仅用于离线全量快照，**不推荐日常使用**：shard3 为 122×122 = 14,884 房，每房 2 个请求，受官方 `room-terrain` 360 次/小时限制，约 41 小时 / 40 MiB；不带 `--yes` 只打印计划。
+
+地形索引是 `y*50+x`（engine 口径）。`room-objects` 返回的 source/controller 坐标实测对齐的是转置口径（`x*50+y`），分析输出会同时给出两种索引下的地形类型并在头部标注该差异；不要把对象坐标直接当作可行走格。
+
 ## 测试
 
 ```bash

@@ -12,6 +12,8 @@
     "format:check": "oxfmt --check .",
     "lint": "oxlint .",
     "lint:fix": "oxlint --fix .",
+    "map:analyze": "bun scripts/map-analyze.ts",
+    "map:pull": "bun scripts/map-pull.ts",
     "mmo:status": "bun scripts/mmo-status.ts",
     "prepare": "husky",
     "push-default": "bun run build && bun scripts/push.ts default",
