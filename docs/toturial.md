@@ -56,10 +56,10 @@ To avoid having the creep run back and forth too often but make it deplete the c
 
 Documentation:
 
-- [RoomObject.room]()
-- [Room.find]()
-- [Creep.build]()
-- [Creep.say]()
+- [RoomObject.room](<>)
+- [Room.find](<>)
+- [Creep.build](<>)
+- [Creep.say](<>)
 
 Maintaining extensions requires you to teach your harvesters to carry energy not just to a spawn but also to extensions. To do this, you can either use the Game.structures object or search within the room with the help of Room.find(FIND_STRUCTURES). In both cases, you will need to filter the list of items on the condition structure.structureType == STRUCTURE_EXTENSION (or, alternatively, structure instanceof StructureExtension) and also check them for energy load, as before.
 

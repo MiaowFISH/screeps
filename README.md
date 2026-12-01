@@ -1,55 +1,69 @@
-# Screeps Typescript Starter
+# Screeps Bot
 
-Screeps Typescript Starter is a starting point for a Screeps AI written in Typescript. It provides everything you need to start writing your AI whilst leaving `main.ts` as empty as possible.
+持久世界用的 Screeps TypeScript bot，构建链使用 yakumo + esbuild。
 
-## Basic Usage
+## 环境
 
-You will need:
+- Bun 1.4+
+- Screeps 账号 Token
 
-- [Node.JS](https://nodejs.org/en/download) (10.x || 12.x)
-- A Package Manager ([Yarn](https://yarnpkg.com/en/docs/getting-started) or [npm](https://docs.npmjs.com/getting-started/installing-node))
-- Rollup CLI (Optional, install via `npm install -g rollup`)
-
-Download the latest source [here](https://github.com/screepers/screeps-typescript-starter/archive/master.zip) and extract it to a folder.
-
-Open the folder in your terminal and run your package manager to install the required packages and TypeScript declaration files:
+## 初始化
 
 ```bash
-# npm
-npm install
-
-# yarn
-yarn
+bun install
+cp screeps.sample.json screeps.json
 ```
 
-Fire up your preferred editor with typescript installed and you are good to go!
+编辑 `screeps.json` 填入 Token。`screeps.json` 已被 git 忽略。
 
-### Rollup and code upload
+## 构建
 
-Screeps Typescript Starter uses rollup to compile your typescript and upload it to a screeps server.
+```bash
+bun run build
+```
 
-Move or copy `screeps.sample.json` to `screeps.json` and edit it, changing the credentials and optionally adding or removing some of the destinations.
+产物为 `dist/main.cjs`，CommonJS 格式，包含 `loop` 导出。
 
-Running `rollup -c` will compile your code and do a "dry run", preparing the code for upload but not actually pushing it. Running `rollup -c --environment DEST:main` will compile your code, and then upload it to a screeps server using the `main` config from `screeps.json`.
+## 上传
 
-You can use `-cw` instead of `-c` to automatically re-run when your source code changes - for example, `rollup -cw --environment DEST:main` will automatically upload your code to the `main` configuration every time your code is changed.
+```bash
+bun run push-default
+bun run push-pserver
+```
 
-Finally, there are also NPM scripts that serve as aliases for these commands in `package.json` for IDE integration. Running `npm run push-main` is equivalent to `rollup -c --environment DEST:main`, and `npm run watch-sim` is equivalent to `rollup -cw --dest sim`.
+上传脚本读取 `screeps.json` 中对应目的地的配置，将 `dist/main.cjs` 推送到指定分支。
 
-#### Important! To upload code to a private server, you must have [screepsmod-auth](https://github.com/ScreepsMods/screepsmod-auth) installed and configured!
+## 检查
 
-## Typings
+```bash
+bun run lint
+bun run format:check
+```
 
-The type definitions for Screeps come from [typed-screeps](https://github.com/screepers/typed-screeps). If you find a problem or have a suggestion, please open an issue there.
+## 测试
 
-## Documentation
+```bash
+bun run test
+bun run test:watch
+bun run typecheck:test
+```
 
-We've also spent some time reworking the documentation from the ground-up, which is now generated through [Gitbooks](https://www.gitbook.com/). Includes all the essentials to get you up and running with Screeps AI development in TypeScript, as well as various other tips and tricks to further improve your development workflow.
+测试使用 Vitest，`test/setup.ts` 定义测试需要的 Screeps body part 常量。
 
-Maintaining the docs will also become a more community-focused effort, which means you too, can take part in improving the docs for this starter kit.
+## 说明
 
-To visit the docs, [click here](https://screepers.gitbook.io/screeps-typescript-starter/).
+- 安装依赖使用 Bun，`bun.lock` 是实际锁文件。
+- Screeps 运行时自带 lodash 3.10.1，源码直接使用全局 `_`；`lodash` 与 `@types/lodash` 作为开发依赖安装，不进入 bundle。
+- `bunfig.toml` 将 `@oxlint` scope 指向 npmjs，因为 npmmirror 缺少对应平台的 native binding。
+- yakumo 4 只接受 npm、pnpm、yarn 作为 `packageManager`，因此 `package.json` 保留了 `yarn@4.12.0` 供 yakumo 做 workspace 检测。
+- `yakumo build` 先由 `yakumo-tsc` 做类型检查并输出声明文件，再由 `yakumo-esbuild` 打包。
+- `esbuild` 由 `dumble` 驱动，入口和输出由 `package.json#main` 与 `tsconfig` 的 `rootDir`、`outDir` 决定。
 
-## Contributing
+## 文档
 
-Issues, Pull Requests, and contribution to the docs are welcome! See our [Contributing Guidelines](CONTRIBUTING.md) for more details.
+- [AGENTS.md](AGENTS.md)：进入项目先读的约定、命令与环境陷阱
+- [ARCHITECTURE.md](ARCHITECTURE.md)：运行时模型、数据流、模块边界、私有服拓扑
+- [DEVELOPMENT.md](DEVELOPMENT.md)：开发命令、私有服运维、回归与发布清单
+- [TODO.md](TODO.md)：当前进度与下一步
+- [USER-GUIDE.md](USER-GUIDE.md)：面向使用者的部署与排障说明
+- [docs/official](docs/official)：Screeps 官方文档源码，本地 API 与机制参考
