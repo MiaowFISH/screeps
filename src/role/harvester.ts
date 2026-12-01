@@ -90,14 +90,12 @@ export const run = (creep: Creep) => {
     // Creep is full of energy
     // Priority 1: Transfer to spawn/extensions/towers
     const energyTargets = creep.room.find(FIND_STRUCTURES, {
-      filter: structure => {
+      filter: (structure) => {
         return (
-          (structure.structureType == STRUCTURE_EXTENSION ||
-            structure.structureType == STRUCTURE_SPAWN ||
-            structure.structureType == STRUCTURE_TOWER) &&
+          (structure.structureType == STRUCTURE_EXTENSION || structure.structureType == STRUCTURE_SPAWN || structure.structureType == STRUCTURE_TOWER) &&
           structure.store.getFreeCapacity(RESOURCE_ENERGY) > 0
         );
-      }
+      },
     });
 
     if (energyTargets.length > 0) {

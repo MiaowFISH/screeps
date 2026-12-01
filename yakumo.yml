@@ -1,0 +1,12 @@
+- name: yakumo
+  config:
+    pipeline:
+      build:
+        - tsc
+        - esbuild
+      clean:
+        - tsc --clean
+    exclude:
+      - docs
+- name: yakumo-tsc
+- name: yakumo-esbuild

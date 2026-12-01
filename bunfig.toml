@@ -1,0 +1,2 @@
+[install.scopes]
+"@oxlint" = { url = "https://registry.npmjs.org/" }

@@ -2,42 +2,46 @@
   "name": "screeps",
   "version": "3.0.0",
   "description": "",
-  "main": "index.js",
-  "//": "If you add or change the names of destinations in screeps.json, make sure you update these scripts to reflect the changes",
+  "type": "module",
+  "main": "dist/main.cjs",
   "scripts": {
-    "lint": "eslint \"src/**/*.ts\"",
-    "build": "rollup -c",
-    "push-default": "rollup -c --environment DEST:default --bundleConfigAsCjs",
-    "push-pserver": "rollup -c --environment DEST:pserver --bundleConfigAsCjs",
-    "push-season": "rollup -c --environment DEST:season --bundleConfigAsCjs",
-    "push-sim": "rollup -c --environment DEST:sim --bundleConfigAsCjs",
-    "watch-default": "rollup -cw --environment DEST:default",
-    "watch-pserver": "rollup -cw --environment DEST:pserver",
-    "watch-season": "rollup -cw --environment DEST:season",
-    "watch-sim": "rollup -cw --environment DEST:sim"
+    "build": "yakumo build",
+    "clean": "yakumo clean",
+    "format": "oxfmt .",
+    "format:check": "oxfmt --check .",
+    "lint": "oxlint .",
+    "lint:fix": "oxlint --fix .",
+    "prepare": "husky",
+    "push-default": "bun run build && bun scripts/push.ts default",
+    "push-pserver": "bun run build && bun scripts/push.ts pserver",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck:test": "tsc -p tsconfig.test.json"
   },
   "devDependencies": {
-    "@rollup/plugin-commonjs": "^29.0.0",
-    "@rollup/plugin-node-resolve": "^16.0.3",
-    "@rollup/plugin-typescript": "^12.3.0",
-    "@types/lodash": "^4.17.20",
-    "@types/node": "^22.19.0",
-    "@types/screeps": "^3.3.8",
-    "@typescript-eslint/eslint-plugin": "^8.46.3",
-    "@typescript-eslint/parser": "^8.46.3",
-    "@typescript-eslint/typescript-estree": "^8.46.3",
-    "eslint": "^9.39.1",
-    "eslint-config-prettier": "^10.1.8",
-    "eslint-import-resolver-typescript": "^4.4.4",
-    "eslint-plugin-import": "^2.32.0",
-    "eslint-plugin-prettier": "^5.5.4",
-    "prettier": "^3.6.2",
-    "rollup": "^4.52.5",
-    "rollup-plugin-clear": "^2.0.7",
-    "rollup-plugin-screeps": "^1.0.1",
-    "tsconfig-paths": "^4.2.0",
-    "tslib": "^2.8.1",
-    "typescript": "^5.9.3"
+    "@types/lodash": "3.10.2",
+    "@types/node": "^26.6.11",
+    "@types/screeps": "^3.4.0",
+    "esbuild": "^0.28.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.5.0",
+    "lodash": "3.10.1",
+    "oxfmt": "^0.66.0",
+    "oxlint": "^1.96.0",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.0",
+    "yakumo": "^4.0.0",
+    "yakumo-esbuild": "^4.0.0",
+    "yakumo-tsc": "^4.0.0"
   },
-  "dependencies": {}
+  "lint-staged": {
+    "*.{ts,tsx,mjs,cjs,js,jsx}": [
+      "oxlint --fix --no-error-on-unmatched-pattern",
+      "oxfmt --write --no-error-on-unmatched-pattern"
+    ],
+    "*.json": [
+      "oxfmt --write --no-error-on-unmatched-pattern"
+    ]
+  },
+  "packageManager": "yarn@4.12.0"
 }
