@@ -1,8 +1,20 @@
+import type { RoomState } from "../room/roomState.js";
+
+/** 选出进度最高的建造点；没有建造点返回 undefined。 */
+function pickConstructionSite(sites: readonly ConstructionSite[]): ConstructionSite | undefined {
+  let best: ConstructionSite | undefined;
+  for (const site of sites) {
+    if (!best || site.progress > best.progress) best = site;
+  }
+  return best;
+}
+
 /**
  * Builder role - Focuses on completing one construction site at a time
  * @param creep
+ * @param state 本房间本 tick 的共享快照
  */
-export const run = (creep: Creep) => {
+export const run = (creep: Creep, state: RoomState): void => {
   // Switch between building and harvesting
   if (creep.memory.building && creep.store[RESOURCE_ENERGY] == 0) {
     creep.memory.building = false;
@@ -26,18 +38,13 @@ export const run = (creep: Creep) => {
       }
     }
 
-    // If no target assigned, find a new one
     if (!target) {
-      const sites = creep.room.find(FIND_CONSTRUCTION_SITES);
-      if (sites.length > 0) {
-        // Sort by progress (descending) to prioritize nearly complete structures
-        sites.sort((a, b) => b.progress - a.progress);
-        target = sites[0];
+      target = pickConstructionSite(state.constructionSites) ?? null;
+      if (target) {
         creep.memory.targetConstructionSite = target.id;
       }
     }
 
-    // Build the target
     if (target) {
       if (creep.build(target) == ERR_NOT_IN_RANGE) {
         creep.moveTo(target, { visualizePathStyle: { stroke: "#ffffff" } });
@@ -49,11 +56,10 @@ export const run = (creep: Creep) => {
         creep.moveTo(controller, { visualizePathStyle: { stroke: "#ffffff" } });
       }
     }
-  } else {
-    // Harvest energy
-    const sources = creep.room.find(FIND_SOURCES);
-    if (creep.harvest(sources[0]) == ERR_NOT_IN_RANGE) {
-      creep.moveTo(sources[0], { visualizePathStyle: { stroke: "#ffaa00" } });
+  } else if (state.sources.length > 0) {
+    const source = state.sources[0];
+    if (creep.harvest(source) == ERR_NOT_IN_RANGE) {
+      creep.moveTo(source, { visualizePathStyle: { stroke: "#ffaa00" } });
     }
   }
 };

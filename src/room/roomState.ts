@@ -1,0 +1,81 @@
+/**
+ * 每 tick 每房只采集一次的只读快照。
+ * role、tower、spawn 共用同一份 find 结果，避免各自 room.find。
+ */
+export interface RoomState {
+  room: Room;
+  creeps: Creep[];
+  sources: Source[];
+  structures: AnyOwnedStructure[];
+  constructionSites: ConstructionSite[];
+  hostiles: Creep[];
+  spawns: StructureSpawn[];
+  towers: StructureTower[];
+  /** tower 维修候选：本房所有受损结构（含 road/container/wall），与原逻辑一致。 */
+  damagedStructures: AnyStructure[];
+  /** 本房正在孵化的 creep memory：只用于角色计数与 source 占用，不执行 role。 */
+  spawningMemories: CreepMemory[];
+}
+
+/**
+ * 把 spawn.spawning.name 与 Memory.creeps[name] 对齐。
+ * Memory 里找不到对应记录时跳过，不猜测。
+ */
+export function collectSpawningMemories(
+  spawns: ReadonlyArray<{ spawning: { name: string } | null }>,
+  creepsMemory: Readonly<Record<string, CreepMemory>>,
+): CreepMemory[] {
+  const memories: CreepMemory[] = [];
+  for (const spawn of spawns) {
+    const spawning = spawn.spawning;
+    if (!spawning) continue;
+    const memory = creepsMemory[spawning.name];
+    if (memory) memories.push(memory);
+  }
+  return memories;
+}
+
+/**
+ * 组装角色计数与 source 占用所需的 memory 列表：
+ * 已孵化 creep 用实时对象，正在孵化的 creep 用 Memory 记录。
+ * 某些引擎会让孵化中的 creep 也出现在 Game.creeps（且 spawning=true），
+ * 这里以 spawning 标记排除实时侧，保证每个 creep 只计一次。
+ */
+export function collectCountedMemories(
+  creeps: ReadonlyArray<{ spawning: boolean; memory: CreepMemory }>,
+  spawningMemories: readonly CreepMemory[],
+): CreepMemory[] {
+  const memories: CreepMemory[] = [];
+  for (const creep of creeps) {
+    if (!creep.spawning) memories.push(creep.memory);
+  }
+  for (const memory of spawningMemories) memories.push(memory);
+  return memories;
+}
+
+/**
+ * 收集单个房间的快照。调用方保证每个房间每 tick 只调用一次。
+ * @param creeps 归属该房间的 creep（由调用方按 Memory.room 或当前位置分组）
+ */
+export function collectRoomState(room: Room, creeps: Creep[]): RoomState {
+  const sources = room.find(FIND_SOURCES);
+  const structures = room.find(FIND_MY_STRUCTURES);
+  const constructionSites = room.find(FIND_CONSTRUCTION_SITES);
+  const hostiles = room.find(FIND_HOSTILE_CREEPS);
+  const spawns: StructureSpawn[] = [];
+  const towers: StructureTower[] = [];
+
+  for (const structure of structures) {
+    if (structure.structureType === STRUCTURE_SPAWN) {
+      spawns.push(structure);
+    } else if (structure.structureType === STRUCTURE_TOWER) {
+      towers.push(structure);
+    }
+  }
+
+  // 没有 tower 的房间不需要维修候选，避免无谓的全结构扫描。
+  const damagedStructures = towers.length > 0 ? room.find(FIND_STRUCTURES, { filter: (structure) => structure.hits < structure.hitsMax }) : [];
+  const spawningMemories = collectSpawningMemories(spawns, Memory.creeps);
+
+  return { room, creeps, sources, structures, constructionSites, hostiles, spawns, towers, damagedStructures, spawningMemories };
+}

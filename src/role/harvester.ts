@@ -1,11 +1,12 @@
+import { collectCountedMemories, type RoomState } from "../room/roomState.js";
+import { CreepRole } from "../types.js";
+
 /**
  * Find the best available source for a harvester
  * Considers distance and available harvesting positions
- * @param creep
- * @returns The best source to harvest from
  */
-function findBestSource(creep: Creep): Source | null {
-  const sources = creep.room.find(FIND_SOURCES);
+function findBestSource(creep: Creep, state: RoomState): Source | null {
+  const sources = state.sources;
   if (sources.length === 0) return null;
 
   // Count harvesters assigned to each source
@@ -14,11 +15,9 @@ function findBestSource(creep: Creep): Source | null {
     sourceHarvesterCount[source.id] = 0;
   }
 
-  // Count existing harvesters per source
-  for (const name in Game.creeps) {
-    const otherCreep = Game.creeps[name];
-    if (otherCreep.memory.role === "harvester" && otherCreep.memory.sourceId) {
-      sourceHarvesterCount[otherCreep.memory.sourceId] = (sourceHarvesterCount[otherCreep.memory.sourceId] || 0) + 1;
+  for (const memory of collectCountedMemories(state.creeps, state.spawningMemories)) {
+    if (memory.role === CreepRole.HARVESTER && memory.sourceId) {
+      sourceHarvesterCount[memory.sourceId] = (sourceHarvesterCount[memory.sourceId] || 0) + 1;
     }
   }
 
@@ -28,12 +27,10 @@ function findBestSource(creep: Creep): Source | null {
 
   for (const source of sources) {
     const harvesterCount = sourceHarvesterCount[source.id] || 0;
-    // Prefer sources with fewer harvesters
     if (harvesterCount < minHarvesters) {
       minHarvesters = harvesterCount;
       bestSource = source;
     } else if (harvesterCount === minHarvesters && bestSource) {
-      // If tied, choose closer source
       const currentDistance = creep.pos.getRangeTo(source);
       const bestDistance = creep.pos.getRangeTo(bestSource);
       if (currentDistance < bestDistance) {
@@ -45,19 +42,25 @@ function findBestSource(creep: Creep): Source | null {
   return bestSource;
 }
 
+/** 可作为能量投递目标的己方结构：有剩余容量的 spawn / extension / tower。 */
+function isEnergyTarget(structure: AnyOwnedStructure): structure is StructureSpawn | StructureExtension | StructureTower {
+  return (
+    (structure.structureType === STRUCTURE_SPAWN || structure.structureType === STRUCTURE_EXTENSION || structure.structureType === STRUCTURE_TOWER) &&
+    structure.store.getFreeCapacity(RESOURCE_ENERGY) > 0
+  );
+}
+
 /**
  * Harvester role - Collects energy from sources and delivers to spawn/extensions/towers
  * When energy storage is full, performs backup tasks (building or upgrading)
- * Dynamically assigns harvesters to different sources to avoid congestion
  * @param creep
+ * @param state 本房间本 tick 的共享快照
  */
-export const run = (creep: Creep) => {
+export const run = (creep: Creep, state: RoomState): void => {
   // Switch between harvesting and working based on cargo
   if (creep.store.getFreeCapacity() > 0) {
-    // Reset working flag when empty
     creep.memory.working = false;
 
-    // Assign or retrieve assigned source
     let source: Source | null = null;
 
     if (creep.memory.sourceId) {
@@ -68,15 +71,13 @@ export const run = (creep: Creep) => {
       }
     }
 
-    // If no source assigned, find the best one
     if (!source) {
-      source = findBestSource(creep);
+      source = findBestSource(creep, state);
       if (source) {
         creep.memory.sourceId = source.id;
       }
     }
 
-    // Harvest from assigned source
     if (source) {
       const result = creep.harvest(source);
       if (result === ERR_NOT_IN_RANGE) {
@@ -87,19 +88,10 @@ export const run = (creep: Creep) => {
       }
     }
   } else {
-    // Creep is full of energy
-    // Priority 1: Transfer to spawn/extensions/towers
-    const energyTargets = creep.room.find(FIND_STRUCTURES, {
-      filter: (structure) => {
-        return (
-          (structure.structureType == STRUCTURE_EXTENSION || structure.structureType == STRUCTURE_SPAWN || structure.structureType == STRUCTURE_TOWER) &&
-          structure.store.getFreeCapacity(RESOURCE_ENERGY) > 0
-        );
-      },
-    });
+    // Creep is full of energy: deliver to spawn/extensions/towers
+    const energyTargets = state.structures.filter(isEnergyTarget);
 
     if (energyTargets.length > 0) {
-      // Primary task: deliver energy
       creep.memory.working = false;
       const closestTarget = creep.pos.findClosestByPath(energyTargets);
       if (closestTarget) {
@@ -112,7 +104,7 @@ export const run = (creep: Creep) => {
       creep.memory.working = true;
 
       // Priority 2: Build construction sites (helps speed up extension construction)
-      const constructionSites = creep.room.find(FIND_CONSTRUCTION_SITES);
+      const constructionSites = state.constructionSites;
       if (constructionSites.length > 0) {
         const closestSite = creep.pos.findClosestByPath(constructionSites);
         if (closestSite) {
