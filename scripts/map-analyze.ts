@@ -142,6 +142,7 @@ interface PathProfile {
   plainCells: number;
   swampCells: number;
   fatigueWithoutRoads: number;
+  standingCells: Array<{ x: number; y: number; label: string }>;
   roadSuggestions: RoadSuggestion[];
 }
 
@@ -547,7 +548,7 @@ const roadSuggestionsFor = (terrain: string, cells: Array<{ x: number; y: number
     directions.push([Math.sign(cells[index + 1].x - cells[index].x), Math.sign(cells[index + 1].y - cells[index].y)]);
   }
 
-  const runLengths = new Array<number>(cells.length).fill(0);
+  const runLengths = Array.from({ length: cells.length }, () => 0);
   let index = 0;
   while (index < moves) {
     let end = index;
@@ -611,11 +612,14 @@ const buildPathProfiles = (analysis: RoomAnalysis, terrain: string): PathData =>
     let plainCells = 0;
     let swampCells = 0;
     let fatigueWithoutRoads = 0;
+    const standingCells: Array<{ x: number; y: number; label: string }> = [];
     for (const [index, cell] of cells.entries()) {
       const char = terrainAt(terrain, cell.x, cell.y);
       if (char === "2") swampCells += 1;
       else plainCells += 1;
       if (index > 0) fatigueWithoutRoads += char === "2" ? 10 : 2;
+      const label = standing.get(cell.y * SIZE + cell.x);
+      if (label) standingCells.push({ x: cell.x, y: cell.y, label });
     }
     profiles.push({
       label: target.label,
@@ -627,6 +631,7 @@ const buildPathProfiles = (analysis: RoomAnalysis, terrain: string): PathData =>
       plainCells,
       swampCells,
       fatigueWithoutRoads,
+      standingCells,
       roadSuggestions: roadSuggestionsFor(terrain, cells, standing),
     });
   }
@@ -638,8 +643,12 @@ const printPaths = (room: string, data: PathData): void => {
   console.log(`Path profiles — ${room} (spawn (${data.spawn.x},${data.spawn.y}))`);
   console.log("  PathFinder cost model: plain 1 / swamp 5 / wall blocked, 8-directional; each target is a walkable tile adjacent to the object.");
   console.log("  Speed caveat: PathFinder cost is NOT creep speed. Fatigue per move is plain 2 / swamp 10 / road 1; each MOVE part removes 2 fatigue.");
-  console.log("  Road suggestions below are ranked by fatigue saved per traversal, then straight-run length; the score is a ranking value, not a speed forecast.");
-  console.log("  Coordinate note: terrain uses y*50+x; REST room-objects tiles for sources/controller can read as wall due to the transposition quirk, so paths end on adjacent tiles.");
+  console.log(
+    "  Road suggestions below are ranked by fatigue saved per traversal, then straight-run length; the score is a ranking value, not a speed forecast.",
+  );
+  console.log(
+    "  Coordinate note: terrain uses y*50+x; REST room-objects tiles for sources/controller can read as wall due to the transposition quirk, so paths end on adjacent tiles.",
+  );
   for (const profile of data.profiles) {
     console.log("");
     console.log(
@@ -649,6 +658,9 @@ const printPaths = (room: string, data: PathData): void => {
       `    cost ${profile.cost}, steps ${profile.steps}, plain cells ${profile.plainCells}, swamp cells ${profile.swampCells}, fatigue without roads ${profile.fatigueWithoutRoads}`,
     );
     console.log(`    cells: ${profile.cells.map((cell) => `(${cell.x},${cell.y})`).join(" ")}`);
+    if (profile.standingCells.length > 0) {
+      console.log(`    standing tiles on path: ${profile.standingCells.map((cell) => `(${cell.x},${cell.y}) ${cell.label}`).join("; ")}`);
+    }
     console.log("    road suggestions (top 5):");
     for (const [index, suggestion] of profile.roadSuggestions.entries()) {
       console.log(`      ${index + 1}. (${suggestion.x},${suggestion.y}) ${suggestion.terrain} — score ${suggestion.score}: ${suggestion.reason}`);
@@ -791,7 +803,7 @@ if (args.current) {
   const current = await loadCurrentRooms(args.shard);
   anchorRoom = current.rooms[0];
   currentSnapshot = current.fetchedAt;
-  console.log(`Current rooms (${args.shard}, snapshot ${current.fetchedAt}): ${current.rooms.join(", ")}`);
+  if (!args.json) console.log(`Current rooms (${args.shard}, snapshot ${current.fetchedAt}): ${current.rooms.join(", ")}`);
   rooms = [...new Set(current.rooms.flatMap((room) => roomSquare(room, args.radius)))];
 } else {
   rooms = roomSquare(anchorRoom ?? "", args.radius);
@@ -813,6 +825,7 @@ const analyses = caches.map(analyzeRoom);
 const detailCache = caches.find((cache) => cache.room === anchorRoom) ?? caches[0];
 const detail = analyses.find((analysis) => analysis.room === detailCache.room) ?? analyses[0];
 const comparison = args.compare ? compareRooms((await loadAllCaches(args.shard)).map(analyzeRoom)) : null;
+const pathData = args.paths ? buildPathProfiles(detail, detailCache.terrain) : null;
 
 if (args.json) {
   console.log(
@@ -824,9 +837,19 @@ if (args.json) {
         current: args.current,
         currentSnapshot,
         radius: args.radius,
-        coordinateNote: "Terrain is indexed y*50+x (engine). REST room-objects coordinates align with the transposed x*50+y; objectAlignment reports both.",
+        coordinateNote:
+          "Terrain is indexed y*50+x (engine). REST room-objects static-object tiles (source/controller/mineral) can read as wall under this index (transposition difference); objectAlignment reports both interpretations and paths end on walkable adjacent tiles.",
         rooms: analyses,
         comparison,
+        paths: pathData
+          ? {
+              room: detail.room,
+              costModel: "PathFinder: plain 1, swamp 5, wall blocked, 8-directional; targets are walkable tiles adjacent to the object.",
+              fatigueNote:
+                "PathFinder cost is not creep speed. Fatigue per move without roads: plain 2, swamp 10; road tile 1; each MOVE part removes 2 fatigue.",
+              ...pathData,
+            }
+          : null,
       },
       null,
       2,
@@ -835,9 +858,15 @@ if (args.json) {
 } else {
   const mode = args.current ? "current rooms" : `anchor ${anchorRoom}`;
   console.log(`Map analysis — ${args.shard}, ${mode}, radius ${args.radius} (${analyses.length} room(s))`);
-  console.log("Coordinate note: terrain is indexed y*50+x (engine); REST room-objects coordinates align with the transposed x*50+y.");
+  console.log(
+    "Coordinate note: terrain is indexed y*50+x (engine); REST room-objects static-object tiles can read as wall under this index (transposition difference), so paths end on walkable adjacent tiles.",
+  );
   console.log("");
   printDetail(detail, detailCache.terrain);
+  if (pathData) {
+    console.log("");
+    printPaths(detail.room, pathData);
+  }
   console.log("");
   console.log(`Summary (${analyses.length} room(s)); nearest = path cost from room center to the cheapest exit:`);
   printSummary(analyses);

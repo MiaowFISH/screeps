@@ -50,6 +50,7 @@ bun run map:pull --current --radius 2
 bun run map:pull --current --max-age-hours 0   # 忽略缓存年龄，强制重拉
 bun run map:pull --room W22N19 --radius 1      # 指定房间
 bun run map:analyze --current     # 当前房间详情 + 9 房汇总
+bun run map:analyze --current --paths   # 加 spawn→source/controller 路径剖面与铺路建议
 bun run map:analyze --current --json
 bun run map:analyze --room W22N19 --radius 1 --compare
 ```
@@ -60,7 +61,9 @@ bun run map:analyze --room W22N19 --radius 1 --compare
 - 默认 5 请求/秒，429/5xx 指数退避，单次请求最多重试 3 次。
 - `--all` 仅用于离线全量快照，**不推荐日常使用**：shard3 为 122×122 = 14,884 房，每房 2 个请求，受官方 `room-terrain` 360 次/小时限制，约 41 小时 / 40 MiB；不带 `--yes` 只打印计划。
 
-地形索引是 `y*50+x`（engine 口径）。`room-objects` 返回的 source/controller 坐标实测对齐的是转置口径（`x*50+y`），分析输出会同时给出两种索引下的地形类型并在头部标注该差异；不要把对象坐标直接当作可行走格。
+地形索引是 `y*50+x`（engine 口径）。REST `room-objects` 在静态对象（source/controller/mineral）上与 terrain 存在转置差异：这些对象格在 `y*50+x` 下可能读成墙，因此路径终点取对象的可行走 8 邻域，而不是对象格本身；分析输出会同时给出两种索引下的地形类型并在头部标注。
+
+`--paths` 的 PathFinder cost 仅为路径代价（plain 1 / swamp 5 / wall 不可走），**不等于 creep 速度**。真实疲劳是每次移动 plain 2 / swamp 10 / road 1，每个 MOVE 部件抵消 2 点；铺路建议按“疲劳节省”排序（沼泽 9/格、plain 1/格），并标注长直线段与 source/controller 的采集/升级站位格。
 
 ## 测试
 
