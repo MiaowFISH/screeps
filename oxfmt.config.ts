@@ -10,6 +10,7 @@ export default defineConfig({
     ".opencode/**",
     ".pi/**",
     ".omp/**",
+    ".tmp-recon/**",
     "**/dist/**",
     "**/lib/**",
     "**/node_modules/**",

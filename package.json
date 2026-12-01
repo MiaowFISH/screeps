@@ -7,10 +7,12 @@
   "scripts": {
     "build": "yakumo build",
     "clean": "yakumo clean",
+    "e2e": "bun scripts/e2e.ts",
     "format": "oxfmt .",
     "format:check": "oxfmt --check .",
     "lint": "oxlint .",
     "lint:fix": "oxlint --fix .",
+    "mmo:status": "bun scripts/mmo-status.ts",
     "prepare": "husky",
     "push-default": "bun run build && bun scripts/push.ts default",
     "push-pserver": "bun run build && bun scripts/push.ts pserver",

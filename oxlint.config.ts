@@ -10,6 +10,7 @@ export default defineConfig({
     ".opencode/**",
     ".pi/**",
     ".omp/**",
+    ".tmp-recon/**",
     ".specify/**",
     "dist/**",
     "**/*.tsbuildinfo",
