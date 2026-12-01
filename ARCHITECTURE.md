@@ -8,37 +8,70 @@ Screeps 引擎每 tick 调用一次 `loop`。代码以单文件 CommonJS 加载�
 - `RawMemory.segments`：大块临时数据，跨 shard 用 `InterShardMemory`
 - 引擎全局堆：进程重启后丢失，适合缓存，不适合存唯一真相
 
-当前 bot 只使用 `Memory.creeps` 和少量角色字段，没有版本号、迁移和全局缓存。
+当前 bot 使用 `Memory.creeps`（角色状态）、`Memory.version` + `Memory.config`（结构版本与房间开关）、`Memory.stats`（每 tick 覆盖的 CPU / 经济快照）。没有全局缓存，房间数据每 tick 重新采集。
+
+引擎差异：官方 MMO 的 `Game.creeps` 不包含正在孵化的 creep；私有服 4.3.3 会把这些 creep 放进 `Game.creeps`（`spawning: true`）。因此 `Memory.creeps` 清理必须先收集所有 `spawn.spawning.name` 并跳过这些名字。若只按 `Game.creeps` 清理，官方引擎会在 `spawnCreep` 后第一 tick 删掉待孵化 creep 的 Memory，孵化完成后该 creep 没有 role，直接变成废人；私有服因引擎行为相反，测不出这个问题。
 
 ## 当前数据流
 
 ```mermaid
 flowchart TD
-  L[loop] --> C[清理死亡 creep 的 Memory]
-  C --> T[单 tower: 攻击最近敌人 / 修最近受损结构]
-  T --> S[spawn 配额决策]
+  L[loop] --> M[Memory 迁移 + 清理死亡 creep（保留孵化中）]
+  M --> G[按房间分组 Game.creeps]
+  G --> C[每房一次状态快照: sources / my structures / hostiles / sites]
+  C --> T[每房 tower: 攻击最近敌人 / 修最低 hits 比例]
+  C --> P[每房自动建造: 最多 1 个 site]
+  C --> S[每房空闲 spawn 产兵]
   S --> R[按 role 分发 creep.run]
   R --> H[harvester]
   R --> B[builder]
   R --> U[upgrader]
+  R --> ST[loop 末尾覆盖写 Memory.stats]
 ```
 
-问题：`loop` 里混了编排、塔逻辑、spawn 逻辑和硬编码对象；没有房间层和任务层。规模一上来，CPU 和可维护性都会先崩。
+房间层只维护 tick 内快照，没有跨 tick 状态机；任务层、情报层和 CPU 降级尚未引入。
 
 ## 模块职责
 
-| 路径                    | 职责                              | 边界                       |
-| ----------------------- | --------------------------------- | -------------------------- |
-| `src/main.ts`           | tick 编排、清理、spawn、role 分发 | 不应包含具体采集/建造算法  |
-| `src/role/harvester.ts` | 采集与回充                        | 负责 source 分配与能量投递 |
-| `src/role/builder.ts`   | 建造，空闲时升级                  | 只处理 construction site   |
-| `src/role/upgrader.ts`  | 升级 controller                   | 只处理 controller          |
-| `src/utils/body.ts`     | 根据可用能量生成 body             | 纯函数，可单测             |
-| `src/types.ts`          | `CreepMemory` 等契约              | 新增 Memory 字段先改这里   |
+| 路径                    | 职责                                                           | 边界                           |
+| ----------------------- | -------------------------------------------------------------- | ------------------------------ |
+| `src/main.ts`           | tick 编排：迁移、清理、状态收集、建造/产兵/role 分发、写 stats | 不含采集/建造/产兵算法         |
+| `src/memory.ts`         | Memory 版本号与幂等迁移                                        | 迁移只补结构，不重命名字段     |
+| `src/room/roomState.ts` | 每房每 tick 一次 find 快照，含待孵化 creep memory              | 只采集，不做决策               |
+| `src/room/spawn.ts`     | 人口目标、空闲 spawn 选择、source 分配                         | 每房每 tick 最多产 1 个 creep  |
+| `src/room/tower.ts`     | tower 攻击与维修                                               | 无目标评分、维修预算、safemode |
+| `src/room/build.ts`     | RCL 目标建筑与选址，每房每 tick 最多建 1 个工地                | 只规划 extension/tower/storage |
+| `src/room/config.ts`    | 房间开关判定                                                   | 缺省启用                       |
+| `src/stats.ts`          | 构造 `Memory.stats`                                            | 纯函数，输入全部由调用方提供   |
+| `src/role/harvester.ts` | 采集与回充                                                     | 负责 source 分配与能量投递     |
+| `src/role/builder.ts`   | 建造，空闲时升级                                               | 只处理 construction site       |
+| `src/role/upgrader.ts`  | 升级 controller                                                | 只处理 controller              |
+| `src/utils/body.ts`     | 根据可用能量生成 body                                          | 纯函数，可单测                 |
+| `src/types.ts`          | `Memory` / `CreepMemory` / `MemoryStats` 等运行时契约          | 新增 Memory 字段先改这里       |
 
 ## Memory 契约
 
 ```ts
+interface Memory {
+  version?: number;
+  config?: {
+    rooms?: Record<string, { enabled?: boolean }>;
+  };
+  stats?: {
+    time: number;
+    cpu: { used: number; limit: number; bucket: number };
+    creeps: number;
+    rooms: Record<
+      string,
+      {
+        rcl: number;
+        energyAvailable: number;
+        energyCapacityAvailable: number;
+      }
+    >;
+  };
+}
+
 interface CreepMemory {
   role?: string;
   room?: string;
@@ -50,9 +83,10 @@ interface CreepMemory {
 }
 ```
 
-当前没有 `Memory.version`。一旦结构变化，必须先加版本号和一次性迁移，否则旧字段会在新代码里变成隐式 `undefined`。
-
-角色值是 `CreepRole` 枚举的字符串：`"Harvester"`、`"Builder"`、`"Upgrader"`。`src/role/harvester.ts` 里另有一处小写 `"harvester"` 比较，是不一致的已知 bug。
+- 没有 `version` 的旧 Memory 视为 0，由 `src/memory.ts` 幂等迁移到 `CURRENT_MEMORY_VERSION`（当前为 1）。迁移只补结构，不重命名现有字段；后续版本在 `migrations` 表里追加。
+- `Memory.config.rooms[roomName].enabled` 缺省视为启用；显式 `false` 会跳过该房间的 spawn、tower 与 role，已存在的 creep 原地闲置。
+- `Memory.stats` 每 tick 覆盖写：`cpu.used` 在所有逻辑执行完后取，`creeps` 是清理后 `Memory.creeps` 的条目数（含正在孵化的 creep，因此可能与 `Game.creeps` 数量不同），`rooms` 只包含本轮处理的己方房间。
+- 角色值是 `CreepRole` 枚举的字符串：`"Harvester"`、`"Builder"`、`"Upgrader"`，与旧 Memory 兼容。
 
 ## 私有服拓扑
 
@@ -77,7 +111,7 @@ flowchart LR
 
 按依赖顺序，不要提前抽象：
 
-1. **房间层**：每房一个状态机，维护 source、spawn、tower、construction site 的缓存
+1. **房间层**：已有每 tick 快照；下一步补跨 tick 缓存与多房扩展
 2. **任务层**：角色只消费任务，不自己找目标；任务有优先级和租约
 3. **情报层**：邻房扫描、敌情、活跃度，写入 segment 或 Memory
 4. **防御层**：tower 目标评分、rampart 分层、safemode 条件、撤离
@@ -86,9 +120,13 @@ flowchart LR
 
 ## 已知风险
 
-- `src/main.ts` 硬编码 tower ID 与 `Spawn1`，换房/换服即失效
-- `Game.creeps[spawning.name]` 在孵化期间可能为 `undefined`
-- 每 tick `console.log` 和多次全量 `room.find`，规模上去 CPU 会超
-- tower 只打最近敌人，没有优先级、维修预算、safemode
-- 没有 `Memory.version`，结构变更没有迁移路径
-- 没有 loop 级故障边界；一个异常会跳过该 tick 的所有后续逻辑
+- tower 只打最近敌人，没有目标评分、维修预算与 safemode
+- 没有任务层，角色各自找目标；没有跨 tick 任务租约
+- 只有 CPU 观测（`Memory.stats`），没有降级：bucket 低时仍执行全部逻辑
+- 只处理 `room.controller?.my` 的己方房间；离开己方房间的 creep 不执行 role
+- 房间开关会同时停掉 spawn、tower 与 role，相关 creep 原地闲置
+- 迁移只有 v1 骨架；新增结构变更需要在 `migrations` 里追加版本
+- loop 顶层记录堆栈后重新抛出；某个 tick 抛错会跳过该 tick 剩余逻辑，引擎判定失败
+- 房间数据每 tick 重新 find，没有跨 tick 缓存；多房规模上去需要重新评估 CPU
+- 引擎差异（孵化中 creep 是否出现在 `Game.creeps`）只能靠 `spawn.spawning.name` 兜底；清理顺序或白名单出错会静默废掉新 creep，私有服无法复现
+- 私有服没有市场、power、shard、portal、nuke，tower 与对抗路径无法在私有服覆盖
