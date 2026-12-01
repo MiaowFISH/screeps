@@ -6,6 +6,12 @@ export interface Coord {
   y: number;
 }
 
+/** PathFinder 结果：路径格与成本（incomplete 时按 0 处理，避免 Infinity 抢优先级）。 */
+export interface PathResult {
+  path: readonly Coord[];
+  cost: number;
+}
+
 /** 房间地形快照：以 "x,y" 为键。 */
 export interface TerrainSnapshot {
   plain: ReadonlySet<string>;
@@ -43,27 +49,68 @@ function isBuildable(terrain: TerrainSnapshot, occupied: ReadonlySet<string>, x:
   return terrain.plain.has(key) && !occupied.has(key);
 }
 
+const EMPTY_KEYS: ReadonlySet<string> = new Set<string>();
+
+function addNeighborKeys(target: Set<string>, pos: Coord): void {
+  for (let dy = -1; dy <= 1; dy += 1) {
+    for (let dx = -1; dx <= 1; dx += 1) {
+      if (dx === 0 && dy === 0) continue;
+      const x = pos.x + dx;
+      const y = pos.y + dy;
+      if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+      target.add(positionKey(x, y));
+    }
+  }
+}
+
 /**
- * extension 候选：距 spawn 2-3 格、plain、未占用。
- * 按距离升序，其次 y、x，保证结果确定。
+ * 建造禁区：每个 source 与 controller 的 8 邻域，加上 spawn → source / controller 的路径格。
+ * 纯函数，路径由调用方用 PathFinder 计算后传入。
  */
-export function findExtensionPositions(terrain: TerrainSnapshot, occupied: ReadonlySet<string>, spawn: Coord, limit: number): Coord[] {
+export function collectForbidden(sources: readonly Coord[], controller: Coord | undefined, paths: ReadonlyArray<readonly Coord[]>): Set<string> {
+  const forbidden = new Set<string>();
+  for (const source of sources) addNeighborKeys(forbidden, source);
+  if (controller) addNeighborKeys(forbidden, controller);
+  for (const path of paths) {
+    for (const position of path) forbidden.add(positionKey(position.x, position.y));
+  }
+  return forbidden;
+}
+
+/**
+ * extension 候选：距 spawn 2-3 格、plain、未占用、不在禁区。
+ * 2-3 格内不够时扩到 4 格。按距离升序，其次 y、x，保证结果确定。
+ */
+export function findExtensionPositions(
+  terrain: TerrainSnapshot,
+  occupied: ReadonlySet<string>,
+  spawn: Coord,
+  limit: number,
+  forbidden: ReadonlySet<string> = EMPTY_KEYS,
+): Coord[] {
   if (limit <= 0) return [];
 
   const candidates: Array<Coord & { range: number }> = [];
-  for (let dy = -3; dy <= 3; dy += 1) {
-    for (let dx = -3; dx <= 3; dx += 1) {
-      const x = spawn.x + dx;
-      const y = spawn.y + dy;
-      if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+  const collectRange = (minRange: number, maxRange: number) => {
+    for (let dy = -maxRange; dy <= maxRange; dy += 1) {
+      for (let dx = -maxRange; dx <= maxRange; dx += 1) {
+        const x = spawn.x + dx;
+        const y = spawn.y + dy;
+        if (x < 1 || x > 48 || y < 1 || y > 48) continue;
 
-      const range = Math.max(Math.abs(dx), Math.abs(dy));
-      if (range < 2 || range > 3) continue;
-      if (!isBuildable(terrain, occupied, x, y)) continue;
+        const range = Math.max(Math.abs(dx), Math.abs(dy));
+        if (range < minRange || range > maxRange) continue;
 
-      candidates.push({ x, y, range });
+        const key = positionKey(x, y);
+        if (!terrain.plain.has(key) || occupied.has(key) || forbidden.has(key)) continue;
+
+        candidates.push({ x, y, range });
+      }
     }
-  }
+  };
+
+  collectRange(2, 3);
+  if (candidates.length < limit) collectRange(4, 4);
 
   candidates.sort((a, b) => a.range - b.range || a.y - b.y || a.x - b.x);
   return candidates.slice(0, limit).map(({ x, y }) => ({ x, y }));
@@ -137,6 +184,11 @@ export function collectTerrainSnapshot(room: Room): TerrainSnapshot {
 
 const TARGET_ORDER: readonly TargetType[] = ["extension", "tower", "storage"];
 
+export type BuildTarget = TargetType | "road";
+
+/** 建造优先级：extension > tower > storage > road。 */
+export const BUILD_PRIORITY: readonly BuildTarget[] = ["extension", "tower", "storage", "road"];
+
 /** 意外失败（非 RCL 不足 / 非位置不可用）每个房间每种类型只记录一次。 */
 const loggedBuildFailures = new Set<string>();
 
@@ -158,6 +210,21 @@ function countBuilt(state: RoomState, type: TargetType): number {
   return count;
 }
 
+/** 只统计已建成结构，用于判断高优先级目标是否「建完」（road 排队条件）。 */
+function countStructures(state: RoomState, type: TargetType): number {
+  const structureType = structureConstant(type);
+  let count = 0;
+  for (const structure of state.structures) {
+    if (structure.structureType === structureType) count += 1;
+  }
+  return count;
+}
+
+/** extension/tower/storage 都已建成后，才轮到 road。 */
+function priorityTargetsBuilt(state: RoomState, targets: StructureTargets): boolean {
+  return TARGET_ORDER.every((type) => countStructures(state, type) >= targets[type]);
+}
+
 /** structures + construction sites 的占用坐标。 */
 function collectOccupied(state: RoomState): Set<string> {
   const occupied = new Set<string>();
@@ -168,6 +235,90 @@ function collectOccupied(state: RoomState): Set<string> {
     occupied.add(positionKey(site.pos.x, site.pos.y));
   }
   return occupied;
+}
+
+/**
+ * spawn → 每个 source / controller 的 PathFinder 路径。
+ * roomCallback 把墙与已有 structure 设为不可走；只在确实要建东西时调用。
+ */
+function computePaths(state: RoomState, spawn: StructureSpawn, terrain: TerrainSnapshot): PathResult[] {
+  const matrix = new PathFinder.CostMatrix();
+  for (const structure of state.structures) {
+    matrix.set(structure.pos.x, structure.pos.y, 255);
+  }
+  for (let y = 1; y <= 48; y += 1) {
+    for (let x = 1; x <= 48; x += 1) {
+      if (terrain.wall.has(positionKey(x, y))) matrix.set(x, y, 255);
+    }
+  }
+  const roomCallback = (roomName: string): CostMatrix | boolean => (roomName === state.room.name ? matrix : false);
+
+  const paths: PathResult[] = [];
+  for (const source of state.sources) {
+    const result = PathFinder.search(spawn.pos, source.pos, { plainCost: 1, swampCost: 5, roomCallback });
+    paths.push({ path: result.path, cost: result.incomplete ? 0 : result.cost });
+  }
+  const controller = state.room.controller;
+  if (controller) {
+    const result = PathFinder.search(spawn.pos, controller.pos, { plainCost: 1, swampCost: 5, roomCallback });
+    paths.push({ path: result.path, cost: result.incomplete ? 0 : result.cost });
+  }
+  return paths;
+}
+
+/** 已有 road 结构与 road 工地坐标。 */
+function collectRoadPositions(state: RoomState): Set<string> {
+  const roads = new Set<string>();
+  const built = state.room.find(FIND_STRUCTURES, { filter: (structure) => structure.structureType === STRUCTURE_ROAD });
+  for (const structure of built) {
+    roads.add(positionKey(structure.pos.x, structure.pos.y));
+  }
+  for (const site of state.constructionSites) {
+    if (site.structureType === STRUCTURE_ROAD) roads.add(positionKey(site.pos.x, site.pos.y));
+  }
+  return roads;
+}
+
+/** 路径端点：spawn、所有 source、controller 自身格不铺 road。 */
+function collectEndpoints(state: RoomState, spawn: StructureSpawn): Set<string> {
+  const endpoints = new Set<string>([positionKey(spawn.pos.x, spawn.pos.y)]);
+  for (const source of state.sources) endpoints.add(positionKey(source.pos.x, source.pos.y));
+  const controller = state.room.controller;
+  if (controller) endpoints.add(positionKey(controller.pos.x, controller.pos.y));
+  return endpoints;
+}
+
+/**
+ * 从路径格中挑第一个可建 road 的坐标：路径按 cost 降序处理（先铺最长的路），
+ * 格去重，排除端点、已有 road / road 工地、占用格。
+ * 只返回一个坐标，保证每 tick 最多创建一个 road 工地。
+ */
+export function findRoadPosition(
+  paths: readonly PathResult[],
+  roads: ReadonlySet<string>,
+  occupied: ReadonlySet<string>,
+  endpoints: ReadonlySet<string>,
+): Coord | undefined {
+  const ordered = [...paths].sort((a, b) => b.cost - a.cost);
+  const seen = new Set<string>();
+  for (const { path } of ordered) {
+    for (const position of path) {
+      const key = positionKey(position.x, position.y);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (endpoints.has(key) || roads.has(key) || occupied.has(key)) continue;
+      return { x: position.x, y: position.y };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 只清理落在建造禁区内的 extension 工地；tower/storage 工地不动。
+ * "extension" 与 STRUCTURE_EXTENSION 同值，保持纯函数可在测试中调用。
+ */
+export function shouldRemoveExtensionSite(site: { structureType: string; pos: { x: number; y: number } }, forbidden: ReadonlySet<string>): boolean {
+  return site.structureType === "extension" && forbidden.has(positionKey(site.pos.x, site.pos.y));
 }
 
 /** 依次尝试候选坐标，成功创建一个工地即返回；每 tick 最多一个。 */
@@ -195,8 +346,8 @@ function tryCreate(room: Room, positions: readonly Coord[], structureType: Build
 }
 
 /**
- * 每房每 tick 最多创建一个工地：目标未满时按 extension → tower → storage 补齐。
- * 只规划 extension/tower/storage，不规划 road/rampart/wall。
+ * 每房每 tick 最多创建一个工地，优先级 extension → tower → storage → road。
+ * road 要求高优先级目标已建成，路径取 spawn → source / controller；不规划 wall/rampart。
  */
 export function planConstruction(state: RoomState): void {
   const targets = getStructureTargets(state.room.controller?.level ?? 0);
@@ -204,19 +355,44 @@ export function planConstruction(state: RoomState): void {
   const controller = state.room.controller;
   if (!spawn) return;
 
-  let terrain: TerrainSnapshot | undefined;
-  let occupied: ReadonlySet<string> | undefined;
+  const roadsUnlocked = priorityTargetsBuilt(state, targets);
+  const hasMissing = TARGET_ORDER.some((type) => targets[type] > countBuilt(state, type));
+  const hasExtensionSite = state.constructionSites.some((site) => site.structureType === STRUCTURE_EXTENSION);
+  if (!hasMissing && !hasExtensionSite && !roadsUnlocked) return;
 
-  for (const type of TARGET_ORDER) {
+  // 只在需要放新工地或检查旧工地时计算地形、路径与禁区。
+  const terrain = collectTerrainSnapshot(state.room);
+  const paths = computePaths(state, spawn, terrain);
+  const forbidden = collectForbidden(
+    state.sources.map((source) => source.pos),
+    controller?.pos,
+    paths.map((result) => result.path),
+  );
+
+  // 每 tick 最多清理 1 个落在禁区内的 extension 工地；tower/storage 工地不动。
+  for (const site of state.constructionSites) {
+    if (shouldRemoveExtensionSite(site, forbidden)) {
+      site.remove();
+      return;
+    }
+  }
+
+  const occupied = collectOccupied(state);
+
+  for (const type of BUILD_PRIORITY) {
+    if (type === "road") {
+      if (!roadsUnlocked) continue;
+      const position = findRoadPosition(paths, collectRoadPositions(state), occupied, collectEndpoints(state, spawn));
+      if (position && tryCreate(state.room, [position], STRUCTURE_ROAD)) return;
+      continue;
+    }
+
     const missing = targets[type] - countBuilt(state, type);
     if (missing <= 0) continue;
 
-    terrain ??= collectTerrainSnapshot(state.room);
-    occupied ??= collectOccupied(state);
-
     let candidates: Coord[] = [];
     if (type === "extension") {
-      candidates = findExtensionPositions(terrain, occupied, spawn.pos, missing);
+      candidates = findExtensionPositions(terrain, occupied, spawn.pos, missing, forbidden);
     } else if (type === "tower") {
       if (!controller) continue;
       const position = findTowerPosition(terrain, occupied, spawn.pos, controller.pos);

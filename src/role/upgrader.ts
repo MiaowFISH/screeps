@@ -1,3 +1,4 @@
+import { chooseMiningSource } from "../room/mining.js";
 import type { RoomState } from "../room/roomState.js";
 
 /**
@@ -21,9 +22,9 @@ export const run = (creep: Creep, state: RoomState): void => {
     if (controller && creep.upgradeController(controller) == ERR_NOT_IN_RANGE) {
       creep.moveTo(controller, { visualizePathStyle: { stroke: "#ffffff" } });
     }
-  } else if (state.sources.length > 0) {
-    const source = state.sources[0];
-    if (creep.harvest(source) == ERR_NOT_IN_RANGE) {
+  } else {
+    const source = chooseMiningSource(creep, state);
+    if (source && creep.harvest(source) == ERR_NOT_IN_RANGE) {
       creep.moveTo(source, { visualizePathStyle: { stroke: "#ffaa00" } });
     }
   }

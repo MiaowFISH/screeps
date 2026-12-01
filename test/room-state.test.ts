@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { collectCountedMemories, collectSpawningMemories } from "../src/room/roomState";
-import { pickLeastOccupiedSourceId } from "../src/room/spawn";
+import { pickSource } from "../src/room/spawn";
 import { CreepRole } from "../src/types";
 
 describe("collectSpawningMemories", () => {
@@ -37,12 +37,18 @@ describe("collectCountedMemories", () => {
 });
 
 describe("harvester source reservation across spawning", () => {
-  it("puts the next harvester on a different source when one is still spawning", () => {
-    const sources = [{ id: "a" }, { id: "b" }];
+  it("counts a spawning harvester's source when picking the next one", () => {
     const pending = collectSpawningMemories([{ spawning: { name: "Harvester1" } }], {
-      Harvester1: { role: CreepRole.HARVESTER, sourceId: "a" },
+      Harvester1: { role: CreepRole.HARVESTER, sourceId: "upper" },
     });
+    const assigned = pending.filter((memory) => memory.role === CreepRole.HARVESTER && memory.sourceId).length;
 
-    expect(pickLeastOccupiedSourceId(sources, pending)).toBe("b");
+    // upper 只有 1 个站位且已被待孵化 harvester 占用，下一个应去 lower。
+    expect(
+      pickSource([
+        { id: "upper", cost: 2, capacity: 1, assigned },
+        { id: "lower", cost: 5, capacity: 3, assigned: 0 },
+      ]),
+    ).toBe("lower");
   });
 });

@@ -77,5 +77,11 @@ export function collectRoomState(room: Room, creeps: Creep[]): RoomState {
   const damagedStructures = towers.length > 0 ? room.find(FIND_STRUCTURES, { filter: (structure) => structure.hits < structure.hitsMax }) : [];
   const spawningMemories = collectSpawningMemories(spawns, Memory.creeps);
 
+  // builder/upgrader 取 sources[0]：有 spawn 时优先离 spawn 最近的 source，无 spawn 保持原序。
+  if (spawns.length > 0) {
+    const spawn = spawns[0];
+    sources.sort((a, b) => spawn.pos.getRangeTo(a) - spawn.pos.getRangeTo(b));
+  }
+
   return { room, creeps, sources, structures, constructionSites, hostiles, spawns, towers, damagedStructures, spawningMemories };
 }

@@ -2,7 +2,7 @@ import { CreepRole } from "../types.js";
 import { getCreepBody } from "../utils/body.js";
 import { collectCountedMemories, type RoomState } from "./roomState.js";
 
-/** 人口目标。数值与阈值保持原有行为不变。 */
+/** 人口目标。RCL1（energyCapacityAvailable=300）也按 EARLY 处理，RCL2 起按 MAX。 */
 const SpawnConfig = {
   EARLY_GAME_HARVESTERS: 2,
   EARLY_GAME_BUILDERS: 1,
@@ -25,7 +25,7 @@ export type RoleCounts = Record<CreepRole, number>;
 
 /** 根据房间能量容量决定早期/中期人口目标。 */
 export function getRoleTargets(energyCapacityAvailable: number): RoleTargets {
-  const isEarlyGame = energyCapacityAvailable < SpawnConfig.EARLY_GAME_ENERGY_THRESHOLD;
+  const isEarlyGame = energyCapacityAvailable <= SpawnConfig.EARLY_GAME_ENERGY_THRESHOLD;
   return {
     harvester: isEarlyGame ? SpawnConfig.EARLY_GAME_HARVESTERS : SpawnConfig.MAX_HARVESTERS,
     builder: isEarlyGame ? SpawnConfig.EARLY_GAME_BUILDERS : SpawnConfig.MAX_BUILDERS,
@@ -64,27 +64,91 @@ export function pickIdleSpawn<T extends { spawning: unknown }>(spawns: readonly 
   return undefined;
 }
 
-/** 选择已分配 harvester 最少的 source；并列时取第一个。 */
-export function pickLeastOccupiedSourceId(sources: ReadonlyArray<{ id: string }>, memories: readonly CreepMemory[]): string | undefined {
-  if (sources.length === 0) return undefined;
+/** source 8 邻域的可走地形：只记录墙，未记录的格子视为可走。 */
+export interface NeighborTerrain {
+  wall: ReadonlySet<string>;
+}
 
-  const counts = new Map<string, number>();
+/** 统计 source 周围 8 邻域中非墙的格子数（即理论可采矿站位）。 */
+export function countWalkableNeighbors(terrain: NeighborTerrain, source: { x: number; y: number }): number {
+  let count = 0;
+  for (let dy = -1; dy <= 1; dy += 1) {
+    for (let dx = -1; dx <= 1; dx += 1) {
+      if (dx === 0 && dy === 0) continue;
+      const x = source.x + dx;
+      const y = source.y + dy;
+      if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+      if (terrain.wall.has(`${x},${y}`)) continue;
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export interface SourceCandidate {
+  id: string;
+  cost: number;
+  capacity: number;
+  assigned: number;
+}
+
+/**
+ * 选择下一个 harvester 的 source：
+ * 1. 排除 assigned >= capacity 的 source；
+ * 2. 在剩余中最小化 cost * (assigned + 1)，并列取第一个；
+ * 3. 全部满时回退到 assigned 最少，并列取第一个。
+ */
+export function pickSource(candidates: readonly SourceCandidate[]): string | undefined {
+  let best: SourceCandidate | undefined;
+  let bestScore = Infinity;
+
+  for (const candidate of candidates) {
+    if (candidate.assigned >= candidate.capacity) continue;
+    const score = candidate.cost * (candidate.assigned + 1);
+    if (score < bestScore) {
+      best = candidate;
+      bestScore = score;
+    }
+  }
+  if (best) return best.id;
+
+  for (const candidate of candidates) {
+    if (!best || candidate.assigned < best.assigned) best = candidate;
+  }
+  return best?.id;
+}
+
+/** 用 room.getTerrain() 计算 source 的可采矿站位数量。 */
+export function countSourceCapacity(room: Room, source: Source): number {
+  const terrain = room.getTerrain();
+  const wall = new Set<string>();
+  for (let dy = -1; dy <= 1; dy += 1) {
+    for (let dx = -1; dx <= 1; dx += 1) {
+      if (dx === 0 && dy === 0) continue;
+      const x = source.pos.x + dx;
+      const y = source.pos.y + dy;
+      if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+      if (terrain.get(x, y) & TERRAIN_MASK_WALL) wall.add(`${x},${y}`);
+    }
+  }
+  return countWalkableNeighbors({ wall }, source.pos);
+}
+
+/** 仅在确实要产 harvester 时调用：每个 source 算一次 PathFinder 成本与站位容量。 */
+function buildSourceCandidates(state: RoomState, spawn: StructureSpawn, memories: readonly CreepMemory[]): SourceCandidate[] {
+  const assignedBySource = new Map<string, number>();
   for (const memory of memories) {
     if (memory.role !== CreepRole.HARVESTER) continue;
     const sourceId = memory.sourceId;
-    if (sourceId) counts.set(sourceId, (counts.get(sourceId) ?? 0) + 1);
+    if (sourceId) assignedBySource.set(sourceId, (assignedBySource.get(sourceId) ?? 0) + 1);
   }
 
-  let best = sources[0];
-  let bestCount = counts.get(best.id) ?? 0;
-  for (const source of sources) {
-    const count = counts.get(source.id) ?? 0;
-    if (count < bestCount) {
-      best = source;
-      bestCount = count;
-    }
-  }
-  return best.id;
+  return state.sources.map((source) => ({
+    id: source.id,
+    cost: PathFinder.search(spawn.pos, source.pos, { plainCost: 1, swampCost: 5 }).cost,
+    capacity: countSourceCapacity(state.room, source),
+    assigned: assignedBySource.get(source.id) ?? 0,
+  }));
 }
 
 /** 在 spawn 上方显示正在孵化的 creep 角色；Game.creeps 里还没有该 creep 时跳过。 */
@@ -117,7 +181,7 @@ export function runSpawn(state: RoomState): void {
 
   const memory: CreepMemory = { role, room: state.room.name };
   if (role === CreepRole.HARVESTER) {
-    memory.sourceId = pickLeastOccupiedSourceId(state.sources, memories);
+    memory.sourceId = pickSource(buildSourceCandidates(state, spawn, memories));
   }
 
   const name = `${role}_${state.room.name}_${Game.time}`;

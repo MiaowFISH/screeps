@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { type RoleCounts, countRoles, getRoleTargets, pickIdleSpawn, pickLeastOccupiedSourceId, pickRole } from "../src/room/spawn";
+import { type RoleCounts, countRoles, countWalkableNeighbors, getRoleTargets, pickIdleSpawn, pickRole, pickSource } from "../src/room/spawn";
 import { CreepRole } from "../src/types";
 
 function zeroCounts(): RoleCounts {
@@ -12,12 +12,14 @@ function zeroCounts(): RoleCounts {
 }
 
 describe("getRoleTargets", () => {
-  it("uses early-game targets below 300 capacity", () => {
+  it("uses early-game targets at or below 300 capacity", () => {
+    expect(getRoleTargets(0)).toEqual({ harvester: 2, builder: 1, upgrader: 1 });
     expect(getRoleTargets(299)).toEqual({ harvester: 2, builder: 1, upgrader: 1 });
+    expect(getRoleTargets(300)).toEqual({ harvester: 2, builder: 1, upgrader: 1 });
   });
 
-  it("uses max targets at 300 capacity and above", () => {
-    expect(getRoleTargets(300)).toEqual({ harvester: 3, builder: 2, upgrader: 2 });
+  it("uses max targets above 300 capacity", () => {
+    expect(getRoleTargets(301)).toEqual({ harvester: 3, builder: 2, upgrader: 2 });
     expect(getRoleTargets(550)).toEqual({ harvester: 3, builder: 2, upgrader: 2 });
   });
 });
@@ -69,29 +71,67 @@ describe("pickIdleSpawn", () => {
   });
 });
 
-describe("pickLeastOccupiedSourceId", () => {
-  it("picks the source with the fewest assigned harvesters", () => {
-    const sources = [{ id: "a" }, { id: "b" }];
-    const creeps = [
-      { role: CreepRole.HARVESTER, sourceId: "a" },
-      { role: CreepRole.HARVESTER, sourceId: "a" },
-      { role: CreepRole.HARVESTER, sourceId: "b" },
-    ];
+describe("countWalkableNeighbors", () => {
+  const source = { x: 31, y: 40 };
+  const neighbors = ["30,39", "31,39", "32,39", "30,40", "32,40", "30,41", "31,41", "32,41"];
 
-    expect(pickLeastOccupiedSourceId(sources, creeps)).toBe("b");
+  it("counts non-wall tiles in the 8-neighborhood", () => {
+    expect(countWalkableNeighbors({ wall: new Set(neighbors.slice(0, 5)) }, source)).toBe(3);
+    expect(countWalkableNeighbors({ wall: new Set(neighbors.slice(0, 6)) }, source)).toBe(2);
+    expect(countWalkableNeighbors({ wall: new Set(neighbors.slice(0, 7)) }, source)).toBe(1);
   });
 
-  it("ignores non-harvesters and keeps the first source on a tie", () => {
-    const sources = [{ id: "a" }, { id: "b" }];
-    const creeps = [
-      { role: CreepRole.BUILDER, sourceId: "a" },
-      { role: CreepRole.UPGRADER, sourceId: "b" },
-    ];
+  it("returns 0 when every neighbor is a wall", () => {
+    expect(countWalkableNeighbors({ wall: new Set(neighbors) }, source)).toBe(0);
+  });
+});
 
-    expect(pickLeastOccupiedSourceId(sources, creeps)).toBe("a");
+describe("pickSource", () => {
+  it("excludes sources that are already at capacity", () => {
+    expect(
+      pickSource([
+        { id: "upper", cost: 41, capacity: 1, assigned: 1 },
+        { id: "lower", cost: 2, capacity: 3, assigned: 0 },
+      ]),
+    ).toBe("lower");
   });
 
-  it("returns undefined for a room without sources", () => {
-    expect(pickLeastOccupiedSourceId([], [])).toBeUndefined();
+  it("fills the cheap high-capacity source before the expensive one", () => {
+    const candidates = [
+      { id: "upper", cost: 41, capacity: 1, assigned: 0 },
+      { id: "lower", cost: 2, capacity: 3, assigned: 0 },
+    ];
+
+    const picks: string[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      const picked = pickSource(candidates);
+      picks.push(picked ?? "none");
+      const chosen = candidates.find((candidate) => candidate.id === picked);
+      if (chosen) chosen.assigned += 1;
+    }
+
+    expect(picks).toEqual(["lower", "lower", "lower"]);
+  });
+
+  it("falls back to the least assigned source when all are full", () => {
+    expect(
+      pickSource([
+        { id: "upper", cost: 41, capacity: 1, assigned: 1 },
+        { id: "lower", cost: 2, capacity: 3, assigned: 3 },
+      ]),
+    ).toBe("upper");
+  });
+
+  it("keeps the first source on a full-capacity tie", () => {
+    expect(
+      pickSource([
+        { id: "a", cost: 1, capacity: 2, assigned: 2 },
+        { id: "b", cost: 1, capacity: 2, assigned: 2 },
+      ]),
+    ).toBe("a");
+  });
+
+  it("returns undefined for an empty candidate list", () => {
+    expect(pickSource([])).toBeUndefined();
   });
 });
