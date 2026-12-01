@@ -2,17 +2,25 @@ import { CreepRole } from "../types.js";
 import { getCreepBody } from "../utils/body.js";
 import { collectCountedMemories, type RoomState } from "./roomState.js";
 
-/** 人口目标。RCL1（energyCapacityAvailable=300）也按 EARLY 处理，RCL2 起按 MAX。 */
+/**
+ * 人口目标按 energyCapacityAvailable 分档：
+ * <=300（RCL1）：2H/1B/1U；301-550（RCL2）：3H/1B/1U；>550（RCL3+）：3H/2B/2U。
+ */
 const SpawnConfig = {
-  EARLY_GAME_HARVESTERS: 2,
-  EARLY_GAME_BUILDERS: 1,
-  EARLY_GAME_UPGRADERS: 1,
+  EARLY_HARVESTERS: 2,
+  EARLY_BUILDERS: 1,
+  EARLY_UPGRADERS: 1,
+
+  MID_HARVESTERS: 3,
+  MID_BUILDERS: 1,
+  MID_UPGRADERS: 1,
 
   MAX_HARVESTERS: 3,
   MAX_BUILDERS: 2,
   MAX_UPGRADERS: 2,
 
-  EARLY_GAME_ENERGY_THRESHOLD: 300,
+  EARLY_ENERGY_THRESHOLD: 300,
+  MID_ENERGY_THRESHOLD: 550,
 };
 
 export interface RoleTargets {
@@ -23,13 +31,26 @@ export interface RoleTargets {
 
 export type RoleCounts = Record<CreepRole, number>;
 
-/** 根据房间能量容量决定早期/中期人口目标。 */
+/** 根据房间能量容量决定人口目标。 */
 export function getRoleTargets(energyCapacityAvailable: number): RoleTargets {
-  const isEarlyGame = energyCapacityAvailable <= SpawnConfig.EARLY_GAME_ENERGY_THRESHOLD;
+  if (energyCapacityAvailable <= SpawnConfig.EARLY_ENERGY_THRESHOLD) {
+    return {
+      harvester: SpawnConfig.EARLY_HARVESTERS,
+      builder: SpawnConfig.EARLY_BUILDERS,
+      upgrader: SpawnConfig.EARLY_UPGRADERS,
+    };
+  }
+  if (energyCapacityAvailable <= SpawnConfig.MID_ENERGY_THRESHOLD) {
+    return {
+      harvester: SpawnConfig.MID_HARVESTERS,
+      builder: SpawnConfig.MID_BUILDERS,
+      upgrader: SpawnConfig.MID_UPGRADERS,
+    };
+  }
   return {
-    harvester: isEarlyGame ? SpawnConfig.EARLY_GAME_HARVESTERS : SpawnConfig.MAX_HARVESTERS,
-    builder: isEarlyGame ? SpawnConfig.EARLY_GAME_BUILDERS : SpawnConfig.MAX_BUILDERS,
-    upgrader: isEarlyGame ? SpawnConfig.EARLY_GAME_UPGRADERS : SpawnConfig.MAX_UPGRADERS,
+    harvester: SpawnConfig.MAX_HARVESTERS,
+    builder: SpawnConfig.MAX_BUILDERS,
+    upgrader: SpawnConfig.MAX_UPGRADERS,
   };
 }
 

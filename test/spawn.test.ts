@@ -12,15 +12,18 @@ function zeroCounts(): RoleCounts {
 }
 
 describe("getRoleTargets", () => {
-  it("uses early-game targets at or below 300 capacity", () => {
+  it("uses 2H/1B/1U at or below 300 capacity", () => {
     expect(getRoleTargets(0)).toEqual({ harvester: 2, builder: 1, upgrader: 1 });
-    expect(getRoleTargets(299)).toEqual({ harvester: 2, builder: 1, upgrader: 1 });
     expect(getRoleTargets(300)).toEqual({ harvester: 2, builder: 1, upgrader: 1 });
   });
 
-  it("uses max targets above 300 capacity", () => {
-    expect(getRoleTargets(301)).toEqual({ harvester: 3, builder: 2, upgrader: 2 });
-    expect(getRoleTargets(550)).toEqual({ harvester: 3, builder: 2, upgrader: 2 });
+  it("uses 3H/1B/1U from 301 to 550 capacity", () => {
+    expect(getRoleTargets(301)).toEqual({ harvester: 3, builder: 1, upgrader: 1 });
+    expect(getRoleTargets(550)).toEqual({ harvester: 3, builder: 1, upgrader: 1 });
+  });
+
+  it("uses 3H/2B/2U above 550 capacity", () => {
+    expect(getRoleTargets(551)).toEqual({ harvester: 3, builder: 2, upgrader: 2 });
   });
 });
 

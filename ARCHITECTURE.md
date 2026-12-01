@@ -39,22 +39,22 @@ road 规划：只铺在 spawn → source / controller 的路径格上（排除�
 
 ## 模块职责
 
-| 路径                    | 职责                                                           | 边界                                                                           |
-| ----------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `src/main.ts`           | tick 编排：迁移、清理、状态收集、建造/产兵/role 分发、写 stats | 不含采集/建造/产兵算法                                                         |
-| `src/memory.ts`         | Memory 版本号与幂等迁移                                        | 迁移只补结构，不重命名字段                                                     |
-| `src/room/roomState.ts` | 每房每 tick 一次 find 快照，含待孵化 creep memory              | 只采集，不做决策                                                               |
-| `src/room/spawn.ts`     | 人口目标、空闲 spawn 选择、source 分配                         | 每房每 tick 最多产 1 个 creep；RCL1（容量 300）按 2H/1B/1U，RCL2 起按 3H/2B/2U |
-| `src/room/mining.ts`    | builder/upgrader 的 crowd/capacity source 选择                 | 只做纯选择与统计，不执行 role                                                  |
-| `src/room/tower.ts`     | tower 攻击与维修                                               | 无目标评分、维修预算、safemode                                                 |
-| `src/room/build.ts`     | RCL 目标建筑、选址与道路规划，每房每 tick 最多建 1 个工地      | 只规划 extension/tower/storage/road；extension 避开采集站位与主路径            |
-| `src/room/config.ts`    | 房间开关判定                                                   | 缺省启用                                                                       |
-| `src/stats.ts`          | 构造 `Memory.stats`                                            | 纯函数，输入全部由调用方提供                                                   |
-| `src/role/harvester.ts` | 采集与回充                                                     | 负责 source 分配与能量投递                                                     |
-| `src/role/builder.ts`   | 建造，空闲时升级                                               | 只处理 construction site                                                       |
-| `src/role/upgrader.ts`  | 升级 controller                                                | 只处理 controller                                                              |
-| `src/utils/body.ts`     | 根据可用能量生成 body                                          | 纯函数，可单测                                                                 |
-| `src/types.ts`          | `Memory` / `CreepMemory` / `MemoryStats` 等运行时契约          | 新增 Memory 字段先改这里                                                       |
+| 路径                    | 职责                                                           | 边界                                                                                        |
+| ----------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `src/main.ts`           | tick 编排：迁移、清理、状态收集、建造/产兵/role 分发、写 stats | 不含采集/建造/产兵算法                                                                      |
+| `src/memory.ts`         | Memory 版本号与幂等迁移                                        | 迁移只补结构，不重命名字段                                                                  |
+| `src/room/roomState.ts` | 每房每 tick 一次 find 快照，含待孵化 creep memory              | 只采集，不做决策                                                                            |
+| `src/room/spawn.ts`     | 人口目标、空闲 spawn 选择、source 分配                         | 每房每 tick 最多产 1 个 creep；容量 ≤300 按 2H/1B/1U，301–550 按 3H/1B/1U，>550 按 3H/2B/2U |
+| `src/room/mining.ts`    | builder/upgrader 的 crowd/capacity source 选择                 | 只做纯选择与统计，不执行 role                                                               |
+| `src/room/tower.ts`     | tower 攻击与维修                                               | 无目标评分、维修预算、safemode                                                              |
+| `src/room/build.ts`     | RCL 目标建筑、选址与道路规划，每房每 tick 最多建 1 个工地      | 只规划 extension/tower/storage/road；extension 避开采集站位与主路径                         |
+| `src/room/config.ts`    | 房间开关判定                                                   | 缺省启用                                                                                    |
+| `src/stats.ts`          | 构造 `Memory.stats`                                            | 纯函数，输入全部由调用方提供                                                                |
+| `src/role/harvester.ts` | 采集与回充                                                     | 负责 source 分配与能量投递                                                                  |
+| `src/role/builder.ts`   | 建造，空闲时升级                                               | 只处理 construction site                                                                    |
+| `src/role/upgrader.ts`  | 升级 controller                                                | 只处理 controller                                                                           |
+| `src/utils/body.ts`     | 根据可用能量生成 body                                          | 纯函数，可单测                                                                              |
+| `src/types.ts`          | `Memory` / `CreepMemory` / `MemoryStats` 等运行时契约          | 新增 Memory 字段先改这里                                                                    |
 
 ## Memory 契约
 
