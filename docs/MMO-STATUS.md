@@ -358,3 +358,204 @@ Shards
   - `Memory.creeps` 1 个：`Harvester84600327`，`role="Harvester"`，`sourceId="5bbcabae9099fc012e6341c9"`
   - `stats.rooms.W22N19 = {"rcl":1,"energyAvailable":126,"energyCapacityAvailable":300}`
   - room-objects：`Spawn1` (41,44) store 127，`spawning=null`；controller level 1、user 本账号、`safeMode=84620326`、`progress=0`。
+- 首次观测（约 10 分钟，每 2 分钟采样；Game.time 84600456 → 84600605）：
+
+| 采样 | Game.time | creep 数 | spawn 能量 | room energy | controller progress | CPU |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | 84600456 | 1 | 130 | 129 | 0 | 0.646 |
+| 1 | 84600486 | 1 | 159 | 158 | 0 | 0.480 |
+| 2 | 84600515 | 1 | 189 | 187 | 0 | 0.421 |
+| 3 | 84600544 | 2 | 18 | 17 | 0 | 0.738 |
+| 4 | 84600574 | 2 | 148 | 147 | 0 | 0.649 |
+| 5 | 84600603 | 3 | 27 | 26 | 0 | 0.912 |
+| 最终 | 84600605 | 3 | 29 | 28 | 0 | 0.842 |
+
+- 3 个 creep 的 role/sourceId：`Harvester84600327`（旧代码产出，source `…1c9`）、`Harvester_W22N19_84600527`（新代码，source `…1ca`）、`Harvester_W22N19_84600589`（新代码，source `…1c9`）。新代码的房间前缀命名说明 push 已在运行。
+- controller progress 仍为 0：bot 先补 harvester 配额（`energyCapacityAvailable=300` 不满足 `<300`，按 MAX_HARVESTERS=3 处理），尚未进入 upgrader 阶段；不是故障。
+- CPU 0.42–0.91，远低于 20；spawn 能量在 18–189 间循环，说明采集和孵化正常。safemode 仍为 84620326。
+
+### 4.5 W22N19 路径与采矿位分析（落房后只读）
+
+快照时间 Game.time 84601189；此时 RCL2、controller progress 37、`Spawn1` 300 energy、safeMode 84620326（剩余约 19,137 tick）。落房后 source 容量从落房前的 1500 变为 **3000**（当前 upper 2902/3000、lower 2890/3000），以下按 3000 计算。
+
+**坐标与 PathFinder（默认 plainCost=1、swampCost=5、wall 不可走，8 方向）**
+
+| 起点 → Spawn1 (41,44) | 路径长度 | cost | 沿途 plain/swamp |
+| --- | --- | --- | --- |
+| upper source (31,40) | 25 | 41 | 21 / 4 |
+| lower source (39,45) | 2 | 2 | 2 / 0 |
+| controller (42,39) | 5 | 5 | 5 / 0 |
+
+补充（upgrader 用）：upper → controller 最近可达格 (42,38) cost **35**；lower → controller 最近可达格 (43,40) cost **5**。controller 自身格在 terrain 中是 wall，所以按相邻格计算。
+
+**采矿站位**
+
+| source | 站位 | 地形 | 可达性 |
+| --- | --- | --- | --- |
+| upper (31,40) | 仅 (32,39) | plain | 1 个，无第二站位 |
+| lower (39,45) | (39,44)、(40,44)、(40,45) | 全部 plain | 三个站位互相连通，无需绕墙 |
+
+**当前分配（Memory + room-objects）**
+
+| creep | sourceId → source | 位置 | store | working | 最近动作/目的地 |
+| --- | --- | --- | --- | --- | --- |
+| `Harvester84600327` | `…1c9` → upper | (37,29) | 40 | false | `_move.dest` (31,40) |
+| `Harvester_W22N19_84600527` | `…1ca` → lower | (40,44) | 47 | false | harvest (39,45) |
+| `Harvester_W22N19_84600589` | `…1c9` → upper | (36,30) | 45 | false | `_move.dest` (31,40) |
+| `Builder_W22N19_84600667` | — | 去 (39,43) | — | — | building，target `6b0ea831…`（extension） |
+| `Upgrader_W22N19_84600727` | — | 去 (31,40) | — | — | `_move.dest` upper source |
+
+当前是 **2 upper + 1 lower**；upper 只有 1 个采矿位，2 个 harvester 会排队，且 upgrader 也在去 upper source，进一步争抢这 1 个站位；lower 的 3 个站位只用了 1 个。
+
+**construction sites（当前 5 个）**
+
+| 类型 | 坐标 | 进度/总量 |
+| --- | --- | --- |
+| extension | (40,42) | 5 / 3000 |
+| extension | (41,42) | 0 / 3000 |
+| extension | (42,42) | 0 / 3000 |
+| extension | (43,42) | 15 / 3000 |
+| extension | (39,43) | 105 / 3000 |
+
+**吞吐估算（理论上限；按 path cost 折算往返，carry 50、2 WORK）**
+
+往返成本 = 2 × cost；周期 = 往返 + 采满时间（50/(2×WORK)=12.5）+ 1 tick 交付。单 harvester 吞吐：
+- upper：50 / (82 + 12.5 + 1) ≈ **0.52/tick**
+- lower：50 / (4 + 12.5 + 1) ≈ **2.86/tick**
+
+| 方案 | 组成 | 估算吞吐 | 说明 |
+| --- | --- | --- | --- |
+| 当前 | upper 2 + lower 1 | upper 实际只有 1 个站位（≈0.52，另 1 个排队）+ lower 1（2.86）≈ **3.4/tick** | upgrader 还争 upper 站位 |
+| A | upper 1 + lower 2 | 0.52 + 2×2.86 ≈ **6.2/tick** | 仍有 1 个 harvester 走 upper 沼泽长路 |
+| B | upper 0 + lower 3 | 3×2.86 ≈ **8.6/tick**（受 lower 10/tick 再生上限约束，仍低于 10） | 消除 upper 沼泽往返 |
+| C | upper drop mining + hauler | 依赖 hauler：100 carry 约 1.19/tick、200 carry 约 2.38/tick；需 2–4 个 hauler 才能追上 upper 2 WORK 的 4/tick 采集 | 需要 hauler role + container，当前代码不支持 |
+
+按实际 body/fatigue 估算（empty CARRY 不计，loaded 计入；plain 2/swamp 10 疲劳/非 MOVE 部件，MOVE 每 tick 减 2）单 harvester 吞吐：upper 约 0.23–0.87/tick（取决于 body），lower 约 1.56–3.26/tick；排名和结论与上表一致，upper 更长更慢。
+
+**结论：推荐 B（放弃 upper，3 个 harvester 全去 lower）**
+
+1. upper 只有 1 个采矿位、path cost 41（25 步、4 格沼泽），单 harvester 实际只能交付约 0.2–0.9/tick；保留 harvester 在 upper 主要是浪费 creep 和制造沼泽长距离转移。
+2. lower 有 3 个互相连通的 plain 站位、path cost 2；3 个 harvester 可一位一个，不排队，RCL3 body 下约 9.8/tick，接近 lower 10/tick 的再生上限。B 比 A 多约 2.4/tick，且完全消除 upper 的沼泽运输。
+3. B 只需改 source 分配（upper 配额 0、lower 配额 3）；C 需要 hauler role 和 container，当前代码没有，A 仍保留一条沼泽长路。
+
+**权重建议（若保留 A）**：站位数量应作为**硬上限**（upper 最多 1、lower 最多 3），再用**路径 cost** 作为软权重；当前算法按“harvester 数量最少”分配并用 Euclidean range 打破平局，不看站位和墙/沼泽，因此会稳定地给出 2+1。单纯用路径 cost 也不够，必须先把站位数量作为上限，否则仍会超配 upper。
+
+**迁移说明**：本节表格是迁移前（2 upper + 1 lower）的快照；4.6 已把两个 upper harvester 的 `sourceId` 改为 lower，迁移后 3 个 harvester 都绑定 lower。
+
+**额外问题**：upgrader 当前 `_move.dest` 是 upper source (31,40)，因为代码取 `state.sources[0]`；upper → controller 的 cost 是 35，lower → controller 是 5。即使 harvester 改成 B，upgrader 仍会走 upper 沼泽，需要把 upgrader 的取源改为按路径 cost 选择（或固定选 lower）。
+
+### 4.6 Memory 迁移与工地复核（2026-12-01）
+
+**Memory 写入 API 格式（实测）**
+
+- `POST https://screeps.com/api/user/memory`，body 为 **`{path, value, shard}`**，不是整份 Memory。
+- `shard` 必须放在 **body** 里：只带 `?shard=shard3` query 的写入返回 `ok:1`，但 30 tick 后 sourceId 仍是旧值；body 带 `"shard":"shard3"` 后，响应 op 里带 `"shard":"shard3"`，写入持久。
+- GET 仍用 `?shard=shard3`。
+- 探测/写入均未打印 token；每次写入只改一个 `creeps.<name>.sourceId` 字段。
+
+**迁移记录**
+
+- upper source id：`5bbcabae9099fc012e6341c9`；lower source id：`5bbcabae9099fc012e6341ca`。
+- 两个目标 creep：
+  - `Harvester84600327`：`…1c9` → `…1ca`
+  - `Harvester_W22N19_84600589`：`…1c9` → `…1ca`
+- 两次写入均返回 HTTP 200 `ok:1`；op expression 分别为 `Memory['creeps']['Harvester84600327']['sourceId']= "…1ca"` 和 `Memory['creeps']['Harvester_W22N19_84600589']['sourceId']= "…1ca"`，均带 `"shard":"shard3"`。
+- 第一次仅 query shard 的写入被回滚；body 加 shard 后重试一次成功（用户允许的 1 次重试），未再重复写、未删 creep。
+
+**迁移后验证（Game.time 84601642，写入后约 45 tick）**
+
+| creep | sourceId | `_move.dest` | 位置 | store |
+| --- | --- | --- | --- | --- |
+| `Harvester84600327` | `…1ca` | (42,42)（extension 工地） | (43,36) | 50 |
+| `Harvester_W22N19_84600527` | `…1ca` | (39,45) lower | (40,44) | 47 |
+| `Harvester_W22N19_84600589` | `…1ca` | (39,45) lower | (40,31) | 45 |
+
+- 3 个 `sourceId` 全部等于 lower id；无人位于 (32,39)；无人 `_move.dest` 指向 (31,40)。
+- `stats.time = 84601641`（当前 Game.time 84601642），`stats.cpu.used = 4.91`（limit 20）。
+- `Harvester_W22N19_84600527` 已在下方的 (40,44) 站位；`Harvester_W22N19_84600589` 仍在从上方返回 lower 的路上（(40,31) → (39,45)），因为 fatigue/距离需要更长时间；`Harvester84600327` 因 spawn/extension 满能量，正在去 (42,42) extension 工地建造，完成后会回 lower 采集。迁移本身（sourceId/dest）已生效，位置收敛是运动时间问题。
+
+**extension 工地复核（Game.time 84601645）**
+
+PathFinder 检查基于 terrain（plain 1、swamp 5、wall 不可走），未把已建成 structure 计入；当前 5 个 site 全部通过：
+
+| 类型 | 坐标 | 进度/总量 | upper 8 邻域 | lower 8 邻域 | spawn 8 邻域 | spawn→upper 路径 | spawn→lower 路径 | spawn→controller 路径 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| extension | (40,42) | 5 / 3000 | 否 | 否 | 否 | 否 | 否 | 否 |
+| extension | (41,42) | 0 / 3000 | 否 | 否 | 否 | 否 | 否 | 否 |
+| extension | (42,42) | 20 / 3000 | 否 | 否 | 否 | 否 | 否 | 否 |
+| extension | (39,43) | 1225 / 3000 | 否 | 否 | 否 | 否 | 否 | 否 |
+| extension | (43,43) | 0 / 3000 | 否 | 否 | 否 | 否 | 否 | 否 |
+
+- 之前的 (43,42) 站点已不存在，当前该格没有 structure；当前 5 个 site 均不在两条 source→spawn 路径、controller→spawn 路径、source 8 邻域或 spawn 8 邻域内。
+- 工地本身不阻挡移动；建成后的 extension 会成为障碍，实际路径可能变化，后续可在建成后用 `room-terrain` + structure 重新核算。
+
+### 4.7 W22N19 harvester 归属与 container 机制（只读诊断，2026-12-01）
+
+**当前 harvester（Game.time 84602001，Memory + room-objects）**
+
+| 名字 | sourceId | 位置 | store | working | `_move.dest` | 状态 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `Harvester_W22N19_84600527` | `…1ca`（lower） | (40,44) | 45 | true | (39,45) | 在 lower 采矿位 |
+| `Harvester_W22N19_84600589` | `…1ca`（lower） | (39,44) | 49 | false | (39,45) | 在 lower 采矿位 |
+| `Builder_W22N19_84600667` | — | (40,45) | 25 | — | (39,45) | 在 lower 第三个采矿位采矿 |
+| `Upgrader_W22N19_84600727` | — | (41,47) | 0 | — | (39,45) | 正去 lower source |
+
+- 当前 Memory 里只有 **2 个 harvester**，不是 4 个；`Harvester84600327` 已不在 Memory（TTL 到期/死亡）。
+- lower 的 3 个采矿位被 **4 个 creep** 共用：2 harvester + builder + upgrader。builder/upgrader 没有 `sourceId`，但新代码让它们去 lower source 采矿；因此视觉上是“4 个在 lower，第 4 个排队”。
+- 没有 harvester 的 `sourceId` 指向 upper；也没有 `_move.dest` 指向 (31,40)。
+- `stats.time = 84602000`（当前 84602001），CPU 2.97/20。
+
+**两个 source 的 8 邻域（引擎 terrain，`y*50+x`）**
+
+upper (31,40)：
+
+| 坐标 | terrain | object | 可达 |
+| --- | --- | --- | --- |
+| (30,39) | wall | — | 否 |
+| (31,39) | wall | — | 否 |
+| (32,39) | plain | — | 是 |
+| (30,40) | wall | — | 否 |
+| (32,40) | wall | — | 否 |
+| (30,41) | wall | — | 否 |
+| (31,41) | wall | — | 否 |
+| (32,41) | wall | — | 否 |
+
+非墙 1 个，可达 1 个。
+
+lower (39,45)：
+
+| 坐标 | terrain | object | 可达 |
+| --- | --- | --- | --- |
+| (38,44) | wall | — | 否 |
+| (39,44) | plain | creep | 是 |
+| (40,44) | plain | creep | 是 |
+| (38,45) | wall | — | 否 |
+| (40,45) | plain | creep | 是 |
+| (38,46) | wall | — | 否 |
+| (39,46) | wall | — | 否 |
+| (40,46) | wall | — | 否 |
+
+非墙 3 个，可达 3 个；creep 是临时占用，不是 structure。
+
+**`countWalkableNeighbors` 口径**
+
+- 源码（`src/room/spawn.ts`）只统计 8 邻域中**非 wall**的格子：跳过中心、跳过边界，`terrain.wall.has()` 之外全部计数；不检查 structure、creep、可达性。
+- 本房间：upper 非墙=1、lower 非墙=3，且这些格子都可达、没有 blocking structure，所以 capacity 1/3 是准确的；没有把不可达格算进去。
+- 若以后在邻格放 spawn/extension 等 blocking structure，或出现被墙围死的非墙格，该函数会高估 capacity（它不检查这些）。
+
+**container 机制（官方文档 + 引擎实现）**
+
+- `Creep.transfer(target, resourceType, amount?)`：文档写 target “has to be at adjacent square”；引擎实际检查 `target.pos.isNearTo(this.pos)`，`isNearTo` 的判定是 `|dx|<=1 && |dy|<=1`，所以 **同格（range 0）也允许**。
+- `Creep.withdraw(target, resourceType, amount?)`：同样走 `isNearTo`，同格/相邻均可。
+- `Creep.pickup(target)`：文档明确“adjacent square or at the same square”；引擎同样 `isNearTo`。
+- `Creep.drop(resourceType, amount?)`：没有 target，资源直接掉在 creep 当前格；同格/相邻 pickup 均可。
+- 结论：**container 不能实现隔空/远距离/拐角资源移动**；transfer/withdraw/pickup 的上限是 Chebyshev 距离 1（含同格），不能跨 2 格，也不存在“沿墙拐角传送”。container 的作用是缓冲：miner 站在 source 邻格的 container 上，采 source（range 1）并 transfer 到脚下 container（引擎允许 range 0）；hauler 站在 container 相邻格（range 1）withdraw。最短距离：采矿 1 格、采矿→container 0 格、container→hauler 1 格。若 hauler 站到 container 格上则和 miner 争同一格，不能同时站。
+- 文档措辞与引擎差异：文档说 transfer/withdraw 需要 adjacent，引擎用 isNearTo 接受同格；以引擎实际行为为准，但代码审查/文档引用时应同时注明两者。
+
+**第 4 个 harvester 的正确归属**
+
+- lower capacity = 3，upper capacity = 1；若存在第 4 个 harvester，正确归属是 **upper**，不是继续在 lower 排队。
+- 当前 `MAX_HARVESTERS = 3`，所以正常情况下不应有第 4 个 harvester；`pickSource` 的评分 `cost*(assigned+1)` 在 lower cost 2、upper cost 41 下会把前 3 个全部派到 lower（lower 3 个容量用完），第 4 个才会排到 upper。当前看到的 4 个 lower creep 是 2 harvester + builder + upgrader，不是 4 harvester。
+- 如果确实观察到第 4 个 harvester：
+  - `sourceId` 为 lower → 分配过期/手工迁移残留，应改为 upper（或等自然补员）。
+  - `sourceId` 为 upper 但停在 lower → 路径/状态问题（upper 只有 (32,39) 一个采矿位且可达，path cost 41）。
