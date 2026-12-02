@@ -87,22 +87,34 @@ describe("countWalkableNeighbors", () => {
   it("returns 0 when every neighbor is a wall", () => {
     expect(countWalkableNeighbors({ wall: new Set(neighbors) }, source)).toBe(0);
   });
+
+  it("does not count neighbors occupied by blocking structures", () => {
+    // 只剩 (32,39) 不是地形墙；若它被 constructedWall 占用，则容量为 0。
+    const wall = new Set(neighbors.filter((key) => key !== "32,39"));
+
+    expect(countWalkableNeighbors({ wall }, source)).toBe(1);
+    expect(countWalkableNeighbors({ wall }, source, new Set(["32,39"]))).toBe(0);
+  });
+
+  it("does not count blocked or wall tiles twice", () => {
+    expect(countWalkableNeighbors({ wall: new Set(["30,39"]) }, source, new Set(["30,39", "31,39"]))).toBe(6);
+  });
 });
 
 describe("pickSource", () => {
   it("excludes sources that are already at capacity", () => {
     expect(
       pickSource([
-        { id: "upper", cost: 41, capacity: 1, assigned: 1 },
-        { id: "lower", cost: 2, capacity: 3, assigned: 0 },
+        { id: "upper", cost: 41, capacity: 1, assigned: 1, incomplete: false },
+        { id: "lower", cost: 2, capacity: 3, assigned: 0, incomplete: false },
       ]),
     ).toBe("lower");
   });
 
-  it("fills the cheap high-capacity source before the expensive one", () => {
+  it("gives every usable source one harvester before filling the cheap one", () => {
     const candidates = [
-      { id: "upper", cost: 41, capacity: 1, assigned: 0 },
-      { id: "lower", cost: 2, capacity: 3, assigned: 0 },
+      { id: "upper", cost: 41, capacity: 1, assigned: 0, incomplete: false },
+      { id: "lower", cost: 2, capacity: 3, assigned: 0, incomplete: false },
     ];
 
     const picks: string[] = [];
@@ -113,14 +125,31 @@ describe("pickSource", () => {
       if (chosen) chosen.assigned += 1;
     }
 
-    expect(picks).toEqual(["lower", "lower", "lower"]);
+    expect(picks).toEqual(["lower", "upper", "lower"]);
+  });
+
+  it("assigns the farther reachable source on the second pick", () => {
+    const candidates = [
+      { id: "upper", cost: 12, capacity: 1, assigned: 0, incomplete: false },
+      { id: "lower", cost: 4, capacity: 5, assigned: 0, incomplete: false },
+    ];
+
+    const picks: string[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      const picked = pickSource(candidates);
+      picks.push(picked ?? "none");
+      const chosen = candidates.find((candidate) => candidate.id === picked);
+      if (chosen) chosen.assigned += 1;
+    }
+
+    expect(picks).toEqual(["lower", "upper", "lower"]);
   });
 
   it("falls back to the least assigned source when all are full", () => {
     expect(
       pickSource([
-        { id: "upper", cost: 41, capacity: 1, assigned: 1 },
-        { id: "lower", cost: 2, capacity: 3, assigned: 3 },
+        { id: "upper", cost: 41, capacity: 1, assigned: 1, incomplete: false },
+        { id: "lower", cost: 2, capacity: 3, assigned: 3, incomplete: false },
       ]),
     ).toBe("upper");
   });
@@ -128,13 +157,40 @@ describe("pickSource", () => {
   it("keeps the first source on a full-capacity tie", () => {
     expect(
       pickSource([
-        { id: "a", cost: 1, capacity: 2, assigned: 2 },
-        { id: "b", cost: 1, capacity: 2, assigned: 2 },
+        { id: "a", cost: 1, capacity: 2, assigned: 2, incomplete: false },
+        { id: "b", cost: 1, capacity: 2, assigned: 2, incomplete: false },
       ]),
     ).toBe("a");
   });
 
   it("returns undefined for an empty candidate list", () => {
     expect(pickSource([])).toBeUndefined();
+  });
+
+  it("skips sources whose path is incomplete", () => {
+    expect(
+      pickSource([
+        { id: "upper", cost: 41, capacity: 3, assigned: 0, incomplete: true },
+        { id: "lower", cost: 50, capacity: 3, assigned: 0, incomplete: false },
+      ]),
+    ).toBe("lower");
+  });
+
+  it("falls back to the least assigned source when every path is incomplete", () => {
+    expect(
+      pickSource([
+        { id: "upper", cost: 41, capacity: 3, assigned: 2, incomplete: true },
+        { id: "lower", cost: 50, capacity: 3, assigned: 1, incomplete: true },
+      ]),
+    ).toBe("lower");
+  });
+
+  it("prefers a full reachable source over an incomplete one", () => {
+    expect(
+      pickSource([
+        { id: "upper", cost: 41, capacity: 1, assigned: 0, incomplete: true },
+        { id: "lower", cost: 2, capacity: 3, assigned: 3, incomplete: false },
+      ]),
+    ).toBe("lower");
   });
 });

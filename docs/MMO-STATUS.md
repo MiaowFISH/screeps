@@ -374,6 +374,8 @@ Shards
 - controller progress 仍为 0：bot 先补 harvester 配额（`energyCapacityAvailable=300` 不满足 `<300`，按 MAX_HARVESTERS=3 处理），尚未进入 upgrader 阶段；不是故障。
 - CPU 0.42–0.91，远低于 20；spawn 能量在 18–189 间循环，说明采集和孵化正常。safemode 仍为 84620326。
 
+> 以下 4.5–4.7 为 2026-12-01 快照，source 分配策略已被 4.8 取代；保留作历史证据。
+
 ### 4.5 W22N19 路径与采矿位分析（落房后只读）
 
 快照时间 Game.time 84601189；此时 RCL2、controller progress 37、`Spawn1` 300 energy、safeMode 84620326（剩余约 19,137 tick）。落房后 source 容量从落房前的 1500 变为 **3000**（当前 upper 2902/3000、lower 2890/3000），以下按 3000 计算。
@@ -395,7 +397,7 @@ Shards
 | upper (31,40) | 仅 (32,39) | plain | 1 个，无第二站位 |
 | lower (39,45) | (39,44)、(40,44)、(40,45) | 全部 plain | 三个站位互相连通，无需绕墙 |
 
-**当前分配（Memory + room-objects）**
+**当前分配快照（Memory + room-objects）**
 
 | creep | sourceId → source | 位置 | store | working | 最近动作/目的地 |
 | --- | --- | --- | --- | --- | --- |
@@ -405,9 +407,9 @@ Shards
 | `Builder_W22N19_84600667` | — | 去 (39,43) | — | — | building，target `6b0ea831…`（extension） |
 | `Upgrader_W22N19_84600727` | — | 去 (31,40) | — | — | `_move.dest` upper source |
 
-当前是 **2 upper + 1 lower**；upper 只有 1 个采矿位，2 个 harvester 会排队，且 upgrader 也在去 upper source，进一步争抢这 1 个站位；lower 的 3 个站位只用了 1 个。
+快照时是 **2 upper + 1 lower**；upper 只有 1 个采矿位，2 个 harvester 会排队，且 upgrader 也在去 upper source，进一步争抢这 1 个站位；lower 的 3 个站位只用了 1 个。
 
-**construction sites（当前 5 个）**
+**construction sites（快照时 5 个）**
 
 | 类型 | 坐标 | 进度/总量 |
 | --- | --- | --- |
@@ -432,17 +434,17 @@ Shards
 
 按实际 body/fatigue 估算（empty CARRY 不计，loaded 计入；plain 2/swamp 10 疲劳/非 MOVE 部件，MOVE 每 tick 减 2）单 harvester 吞吐：upper 约 0.23–0.87/tick（取决于 body），lower 约 1.56–3.26/tick；排名和结论与上表一致，upper 更长更慢。
 
-**结论：推荐 B（放弃 upper，3 个 harvester 全去 lower）**
+**结论（当时建议，已被 4.8 取代：现为 1A/2B）：推荐 B（放弃 upper，3 个 harvester 全去 lower）**
 
 1. upper 只有 1 个采矿位、path cost 41（25 步、4 格沼泽），单 harvester 实际只能交付约 0.2–0.9/tick；保留 harvester 在 upper 主要是浪费 creep 和制造沼泽长距离转移。
 2. lower 有 3 个互相连通的 plain 站位、path cost 2；3 个 harvester 可一位一个，不排队，RCL3 body 下约 9.8/tick，接近 lower 10/tick 的再生上限。B 比 A 多约 2.4/tick，且完全消除 upper 的沼泽运输。
 3. B 只需改 source 分配（upper 配额 0、lower 配额 3）；C 需要 hauler role 和 container，当前代码没有，A 仍保留一条沼泽长路。
 
-**权重建议（若保留 A）**：站位数量应作为**硬上限**（upper 最多 1、lower 最多 3），再用**路径 cost** 作为软权重；当前算法按“harvester 数量最少”分配并用 Euclidean range 打破平局，不看站位和墙/沼泽，因此会稳定地给出 2+1。单纯用路径 cost 也不够，必须先把站位数量作为上限，否则仍会超配 upper。
+**权重建议（当时，已被两阶段 `pickSource` 取代）**：站位数量应作为**硬上限**（upper 最多 1、lower 最多 3），再用**路径 cost** 作为软权重；当时的算法按“harvester 数量最少”分配并用 Euclidean range 打破平局，不看站位和墙/沼泽，因此会稳定地给出 2+1。单纯用路径 cost 也不够，必须先把站位数量作为上限，否则仍会超配 upper。
 
-**迁移说明**：本节表格是迁移前（2 upper + 1 lower）的快照；4.6 已把两个 upper harvester 的 `sourceId` 改为 lower，迁移后 3 个 harvester 都绑定 lower。
+**迁移说明**：本节表格是迁移前（2 upper + 1 lower）的快照；4.6 已把两个 upper harvester 的 `sourceId` 改为 lower，迁移后 3 个 harvester 都绑定 lower。这是 2026-12-01 的状态，已被 4.8 的 1A/2B 取代。
 
-**额外问题**：upgrader 当前 `_move.dest` 是 upper source (31,40)，因为代码取 `state.sources[0]`；upper → controller 的 cost 是 35，lower → controller 是 5。即使 harvester 改成 B，upgrader 仍会走 upper 沼泽，需要把 upgrader 的取源改为按路径 cost 选择（或固定选 lower）。
+**额外问题（当时）**：upgrader 的 `_move.dest` 曾是 upper source (31,40)，因为旧代码取 `state.sources[0]`；upper → controller 的 cost 是 35，lower → controller 是 5。当时建议把 upgrader 的取源改为按路径 cost 选择（或固定选 lower）；现由统一的 source 分配逻辑处理（见 4.8）。
 
 ### 4.6 Memory 迁移与工地复核（2026-12-01）
 
@@ -539,9 +541,10 @@ lower (39,45)：
 
 **`countWalkableNeighbors` 口径**
 
-- 源码（`src/room/spawn.ts`）只统计 8 邻域中**非 wall**的格子：跳过中心、跳过边界，`terrain.wall.has()` 之外全部计数；不检查 structure、creep、可达性。
-- 本房间：upper 非墙=1、lower 非墙=3，且这些格子都可达、没有 blocking structure，所以 capacity 1/3 是准确的；没有把不可达格算进去。
-- 若以后在邻格放 spawn/extension 等 blocking structure，或出现被墙围死的非墙格，该函数会高估 capacity（它不检查这些）。
+- 源码（`src/room/spawn.ts` 的 `countWalkableNeighbors`）统计 8 邻域：跳过中心、边界与地形墙，并额外排除 `blocked` 集合里的 blocking structure；`countSourceCapacity` 会传入 `collectBlockingStructureKeys(findBlockingStructures(room))`。
+- blocking structure 按 `collectBlockingStructures` 判定：constructedWall、spawn、extension、tower、storage 等排除；road、container、rampart、extractor 视为可走。
+- 仍不检查动态 creep 占位，也不检查邻格是否被墙围死（这部分仍是近似）；但不会再把 blocking structure 当采矿位。
+- 本房间 upper capacity = 1、lower capacity = 3，不变（两组邻格都没有 blocking structure）。
 
 **container 机制（官方文档 + 引擎实现）**
 
@@ -555,7 +558,24 @@ lower (39,45)：
 **第 4 个 harvester 的正确归属**
 
 - lower capacity = 3，upper capacity = 1；若存在第 4 个 harvester，正确归属是 **upper**，不是继续在 lower 排队。
-- 当前 `MAX_HARVESTERS = 3`，所以正常情况下不应有第 4 个 harvester；`pickSource` 的评分 `cost*(assigned+1)` 在 lower cost 2、upper cost 41 下会把前 3 个全部派到 lower（lower 3 个容量用完），第 4 个才会排到 upper。当前看到的 4 个 lower creep 是 2 harvester + builder + upgrader，不是 4 harvester。
+- `MAX_HARVESTERS = 3`，正常情况下不应出现第 4 个 harvester。`pickSource` 现为两阶段：先保证每个可用 source（`!incomplete` 且 capacity > 0）至少 1 人，再在未满的 source 中按 `cost * (assigned + 1)` 评分分配；因此实际分配为 1 个 upper（source A）+ 2 个 lower（source B），见 4.8。旧快照里看到的 4 个 lower creep 是 2 harvester + builder + upgrader，不是 4 harvester。
 - 如果确实观察到第 4 个 harvester：
   - `sourceId` 为 lower → 分配过期/手工迁移残留，应改为 upper（或等自然补员）。
-  - `sourceId` 为 upper 但停在 lower → 路径/状态问题（upper 只有 (32,39) 一个采矿位且可达，path cost 41）。
+  - `sourceId` 为 upper 但停在 lower → 路径/状态问题（upper 只有 (32,39) 一个采矿位且可达，`range: 1` 寻路后 cost 约 60，含 blocking structure 绕行）。
+
+### 4.8 经济改造 MMO 灰度（2026-12-02）
+
+- 部署：私有服 e2e 98 tests 全部通过后灰度到 MMO；部署产物 sha256 `4556f57855be2824537d62de255a7bd453c4c44c583c9e2ab93dc87634d929e1`。
+- 分工：3 个 harvester，1 个绑 source A、2 个绑 source B；source A 已实际采集，A/B 能量随分配持续产出。
+- road 工地：沿 x=32 推进，(32,39) 已开工；未新增 (28,40) 工地；旧 (28,40) road 保留待 decay，不主动拆除。
+- CPU：1.97–2.70（limit 20）。
+- 取能行为：builder 能量 50→0；upgrader 能量 46→26→2→0→34，说明有能量即工作到 0、再回采，不再只消耗零头。
+
+### 4.9 最终角色状态与 CPU 缓存（2026-12-02）
+
+- 最终部署：本地 / pserver / MMO `default` 为同一产物，sha256 `ccc9bd47e407685df22e20eadfda1a2dc9f4a27b7337e02d5840394b1809a9b0`，41,470 字节；4.8 保留为中间版本。
+- 验证：14 个测试文件 / 106 个测试通过；build / lint / format 全绿（format 55 文件）。
+- 私有服 e2e 200 tick：CPU 5.28494/20，bucket 10000，14 creep（H6/B4/U4）；`creeps-non-decreasing` 出现两次 14→13→14（死亡→补孵），最终 14，按已知 flake 接受。
+- MMO `W22N19`：CPU 1.37–2.40/20，bucket 10000，5 creep；builder 工作态能量 21/16/11/6/1、upgrader 29/14/0/38/23 持续消耗，未再出现“2 能量进入工作态”。
+- 角色状态统一：`src/role/energy.ts` 的 `isWorking(wasWorking, energy, freeCapacity) = energy > 0 && (wasWorking || freeCapacity === 0)`；builder/upgrader/harvester 满仓（或 withdraw）才进入工作，进入后用到 0；空 source 且有能量时直接工作。
+- CPU 优化：`src/room/build.ts` 的 `planSignature` 用 blocking `type@x,y` 排序、己方结构 id 排序、工地 id 排序、spawn id、RCL 目标数量；输入未变且上次无产出时跳过地形快照/PathFinder/选址。签名含身份而非数量，同数量换位置会重算。私有服同场景 CPU 均值 9.84 → 6.26（-36%）。

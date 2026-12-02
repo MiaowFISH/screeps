@@ -1,5 +1,6 @@
 import { collectCountedMemories, type RoomState } from "../room/roomState.js";
 import { CreepRole } from "../types.js";
+import { isWorking } from "./energy.js";
 
 /**
  * Find the best available source for a harvester
@@ -57,10 +58,11 @@ function isEnergyTarget(structure: AnyOwnedStructure): structure is StructureSpa
  * @param state 本房间本 tick 的共享快照
  */
 export const run = (creep: Creep, state: RoomState): void => {
-  // Switch between harvesting and working based on cargo
-  if (creep.store.getFreeCapacity() > 0) {
-    creep.memory.working = false;
+  // 满仓才进入投递态，之后一直用到 0 才回采，避免升级/建造一 tick 就跑回去。
+  const hauling = isWorking(creep.memory.working === true, creep.store[RESOURCE_ENERGY], creep.store.getFreeCapacity());
+  creep.memory.working = hauling;
 
+  if (!hauling) {
     let source: Source | null = null;
 
     if (creep.memory.sourceId) {
@@ -81,28 +83,24 @@ export const run = (creep: Creep, state: RoomState): void => {
     if (source) {
       const result = creep.harvest(source);
       if (result === ERR_NOT_IN_RANGE) {
-        creep.moveTo(source, { visualizePathStyle: { stroke: "#ffaa00" } });
+        creep.moveTo(source, { range: 1, visualizePathStyle: { stroke: "#ffaa00" } });
       } else if (result === ERR_NOT_ENOUGH_RESOURCES) {
         // Source is empty, wait or find another
         creep.say("⏳ wait");
       }
     }
   } else {
-    // Creep is full of energy: deliver to spawn/extensions/towers
+    // 投递中：优先回充 spawn/extensions/towers，全部满时建造或升级，直到能量为 0。
     const energyTargets = state.structures.filter(isEnergyTarget);
 
     if (energyTargets.length > 0) {
-      creep.memory.working = false;
       const closestTarget = creep.pos.findClosestByPath(energyTargets);
       if (closestTarget) {
         if (creep.transfer(closestTarget, RESOURCE_ENERGY) == ERR_NOT_IN_RANGE) {
-          creep.moveTo(closestTarget, { visualizePathStyle: { stroke: "#ffffff" } });
+          creep.moveTo(closestTarget, { range: 1, visualizePathStyle: { stroke: "#ffffff" } });
         }
       }
     } else {
-      // All energy storage is full - perform backup tasks
-      creep.memory.working = true;
-
       // Priority 2: Build construction sites (helps speed up extension construction)
       const constructionSites = state.constructionSites;
       if (constructionSites.length > 0) {
@@ -110,7 +108,7 @@ export const run = (creep: Creep, state: RoomState): void => {
         if (closestSite) {
           creep.say("🚧 build");
           if (creep.build(closestSite) == ERR_NOT_IN_RANGE) {
-            creep.moveTo(closestSite, { visualizePathStyle: { stroke: "#00ff00" } });
+            creep.moveTo(closestSite, { range: 1, visualizePathStyle: { stroke: "#00ff00" } });
           }
           return;
         }
@@ -121,7 +119,7 @@ export const run = (creep: Creep, state: RoomState): void => {
       if (controller) {
         creep.say("⚡ upgrade");
         if (creep.upgradeController(controller) == ERR_NOT_IN_RANGE) {
-          creep.moveTo(controller, { visualizePathStyle: { stroke: "#00ff00" } });
+          creep.moveTo(controller, { range: 1, visualizePathStyle: { stroke: "#00ff00" } });
         }
       }
     }

@@ -518,6 +518,37 @@ A  yakumo.yml
 
 `dist/` 不进 git：回滚时需要单独保存这份产物，或按上面的源码状态与 sha256 重建。
 
+## 经济与寻路行为（2026-12-02）
+
+### 取能
+
+- `SPAWN_ENERGY_RESERVE = 300`、`MIN_WITHDRAW_ENERGY = 50`。
+- builder/upgrader 只从 extension 取能：目标需至少 50，且 `energy >= min(withdrawAmount, 50)`；房间能量只有超过 300 的部分可支取。
+- tower 永不取能；spawn 默认不取，`allowSpawn` 且空闲、支取后仍保留 300 时才允许。
+
+### 角色
+
+- builder/upgrader/harvester 满仓（或 withdraw）才进入工作态；进入后用到 0；空 source 且有能量时直接工作。
+- 统一判定在 `src/role/energy.ts`：`isWorking(wasWorking, energy, freeCapacity) = energy > 0 && (wasWorking || freeCapacity === 0)`。
+- 所有对 source/controller/结构/工地的 `moveTo` 显式带 `range: 1`。
+
+### 寻路
+
+- PathFinder goal 使用 `{ pos, range: 1 }`，避免把不可站立的目标格当终点。
+- `PathResult.incomplete` 不铺路、不进建造禁区。
+- `findBlockingStructures` 把 constructedWall 等非己方结构纳入 255 代价；`countSourceCapacity` 排除 blocking structure。
+- `pickSource` 先保证每个可用 source 至少一人，再按 `cost * (assigned + 1)` 分配。
+
+### CPU 缓存
+
+- `src/room/build.ts` 的 `planSignature` 由 blocking structure 的 `type@x,y` 排序、己方结构 id 排序、工地 id 排序、spawn id、RCL 目标数量组成。
+- 输入未变且上次无产出时，跳过地形快照/PathFinder/选址。
+- 签名包含身份而非数量：工地/结构数量相同但换位置会重算。
+
+### 发布顺序
+
+私有服 e2e 跑 200 tick → MMO 灰度；不要提交 `screeps.json`。
+
 ## 经验教训
 
 ### 1. npm 11 的 allowScripts

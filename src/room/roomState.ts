@@ -17,6 +17,42 @@ export interface RoomState {
   spawningMemories: CreepMemory[];
 }
 
+/** 可被 creep 走上去的 structure；其余带 pos 的结构（含 constructedWall）都按阻挡处理。 */
+const WALKABLE_STRUCTURE_TYPES: Readonly<Record<string, true>> = {
+  road: true,
+  container: true,
+  rampart: true,
+  extractor: true,
+};
+
+export interface BlockingStructureLike {
+  structureType: string;
+  pos: { x: number; y: number };
+}
+
+/** 纯函数：筛选会阻挡寻路的 structure；constructedWall 等非己方结构同样生效。 */
+export function collectBlockingStructures<T extends BlockingStructureLike>(structures: readonly T[]): T[] {
+  return structures.filter((structure) => WALKABLE_STRUCTURE_TYPES[structure.structureType] !== true);
+}
+
+/** 纯函数：阻挡结构占用的坐标集合，用于 source 容量与建造占用判断。 */
+export function collectBlockingStructureKeys(structures: readonly BlockingStructureLike[]): Set<string> {
+  const keys = new Set<string>();
+  for (const structure of structures) keys.add(`${structure.pos.x},${structure.pos.y}`);
+  return keys;
+}
+
+const blockingStructureCache = new Map<string, { tick: number; structures: AnyStructure[] }>();
+
+/** 每 tick 每房只 find 一次阻挡结构；寻路、容量与占用判断共用。 */
+export function findBlockingStructures(room: Room): readonly AnyStructure[] {
+  const cached = blockingStructureCache.get(room.name);
+  if (cached && cached.tick === Game.time) return cached.structures;
+  const structures = collectBlockingStructures(room.find(FIND_STRUCTURES));
+  blockingStructureCache.set(room.name, { tick: Game.time, structures });
+  return structures;
+}
+
 /**
  * 把 spawn.spawning.name 与 Memory.creeps[name] 对齐。
  * Memory 里找不到对应记录时跳过，不猜测。

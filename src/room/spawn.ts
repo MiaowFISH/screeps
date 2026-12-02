@@ -1,6 +1,6 @@
 import { CreepRole } from "../types.js";
 import { getCreepBody } from "../utils/body.js";
-import { collectCountedMemories, type RoomState } from "./roomState.js";
+import { collectBlockingStructureKeys, collectCountedMemories, findBlockingStructures, type RoomState } from "./roomState.js";
 
 /**
  * 人口目标按 energyCapacityAvailable 分档：
@@ -90,8 +90,13 @@ export interface NeighborTerrain {
   wall: ReadonlySet<string>;
 }
 
-/** 统计 source 周围 8 邻域中非墙的格子数（即理论可采矿站位）。 */
-export function countWalkableNeighbors(terrain: NeighborTerrain, source: { x: number; y: number }): number {
+const EMPTY_KEYS: ReadonlySet<string> = new Set<string>();
+
+/**
+ * 统计 source 周围 8 邻域中可站的格子数（即理论可采矿站位）。
+ * @param blocked 被 blocking structure（constructedWall/spawn/extension/tower/storage 等）占用的坐标
+ */
+export function countWalkableNeighbors(terrain: NeighborTerrain, source: { x: number; y: number }, blocked: ReadonlySet<string> = EMPTY_KEYS): number {
   let count = 0;
   for (let dy = -1; dy <= 1; dy += 1) {
     for (let dx = -1; dx <= 1; dx += 1) {
@@ -99,7 +104,8 @@ export function countWalkableNeighbors(terrain: NeighborTerrain, source: { x: nu
       const x = source.x + dx;
       const y = source.y + dy;
       if (x < 1 || x > 48 || y < 1 || y > 48) continue;
-      if (terrain.wall.has(`${x},${y}`)) continue;
+      const key = `${x},${y}`;
+      if (terrain.wall.has(key) || blocked.has(key)) continue;
       count += 1;
     }
   }
@@ -111,19 +117,35 @@ export interface SourceCandidate {
   cost: number;
   capacity: number;
   assigned: number;
+  /** PathFinder 未找到完整路径：harvester 不应被绑到该 source。 */
+  incomplete: boolean;
 }
+
+const loggedIncompleteFallback = new Set<string>();
 
 /**
  * 选择下一个 harvester 的 source：
- * 1. 排除 assigned >= capacity 的 source；
- * 2. 在剩余中最小化 cost * (assigned + 1)，并列取第一个；
- * 3. 全部满时回退到 assigned 最少，并列取第一个。
+ * 1. 优先保证每个可用 source 至少一人：在 !incomplete && capacity > 0 && assigned === 0 中取 cost 最小；
+ * 2. 没有未分配 source 时，在 !incomplete 且 assigned < capacity 中最小化 cost * (assigned + 1)；
+ * 3. 完整路径全满时回退到其中 assigned 最少者，不主动选不可达 source；
+ * 4. 所有 source 都 incomplete 时回退到 assigned 最少者，并按 source 集合只记一次日志。
  */
 export function pickSource(candidates: readonly SourceCandidate[]): string | undefined {
+  const reachable = candidates.filter((candidate) => !candidate.incomplete);
   let best: SourceCandidate | undefined;
   let bestScore = Infinity;
 
-  for (const candidate of candidates) {
+  // 先让每个可达且还有空位的 source 至少分到一名 harvester，避免近处高容量 source 一直垄断。
+  for (const candidate of reachable) {
+    if (candidate.capacity > 0 && candidate.assigned === 0 && candidate.cost < bestScore) {
+      best = candidate;
+      bestScore = candidate.cost;
+    }
+  }
+  if (best) return best.id;
+
+  bestScore = Infinity;
+  for (const candidate of reachable) {
     if (candidate.assigned >= candidate.capacity) continue;
     const score = candidate.cost * (candidate.assigned + 1);
     if (score < bestScore) {
@@ -133,14 +155,26 @@ export function pickSource(candidates: readonly SourceCandidate[]): string | und
   }
   if (best) return best.id;
 
-  for (const candidate of candidates) {
+  if (reachable.length === 0 && candidates.length > 0) {
+    const key = candidates
+      .map((candidate) => candidate.id)
+      .sort()
+      .join(",");
+    if (!loggedIncompleteFallback.has(key)) {
+      loggedIncompleteFallback.add(key);
+      console.log(`[spawn] no reachable source (all PathFinder incomplete); falling back to least assigned: ${key}`);
+    }
+  }
+
+  const pool = reachable.length > 0 ? reachable : candidates;
+  for (const candidate of pool) {
     if (!best || candidate.assigned < best.assigned) best = candidate;
   }
   return best?.id;
 }
 
-/** 用 room.getTerrain() 计算 source 的可采矿站位数量。 */
-export function countSourceCapacity(room: Room, source: Source): number {
+/** 用 room.getTerrain() 与阻挡结构坐标计算 source 的可采矿站位数量。 */
+export function countSourceCapacity(room: Room, source: Source, blocked: ReadonlySet<string> = EMPTY_KEYS): number {
   const terrain = room.getTerrain();
   const wall = new Set<string>();
   for (let dy = -1; dy <= 1; dy += 1) {
@@ -152,7 +186,7 @@ export function countSourceCapacity(room: Room, source: Source): number {
       if (terrain.get(x, y) & TERRAIN_MASK_WALL) wall.add(`${x},${y}`);
     }
   }
-  return countWalkableNeighbors({ wall }, source.pos);
+  return countWalkableNeighbors({ wall }, source.pos, blocked);
 }
 
 /** 仅在确实要产 harvester 时调用：每个 source 算一次 PathFinder 成本与站位容量。 */
@@ -164,12 +198,31 @@ function buildSourceCandidates(state: RoomState, spawn: StructureSpawn, memories
     if (sourceId) assignedBySource.set(sourceId, (assignedBySource.get(sourceId) ?? 0) + 1);
   }
 
-  return state.sources.map((source) => ({
-    id: source.id,
-    cost: PathFinder.search(spawn.pos, source.pos, { plainCost: 1, swampCost: 5 }).cost,
-    capacity: countSourceCapacity(state.room, source),
-    assigned: assignedBySource.get(source.id) ?? 0,
-  }));
+  const blockedStructures = findBlockingStructures(state.room);
+  const blocked = collectBlockingStructureKeys(blockedStructures);
+  const matrix = new PathFinder.CostMatrix();
+  for (const structure of blockedStructures) {
+    matrix.set(structure.pos.x, structure.pos.y, 255);
+  }
+  const terrain = state.room.getTerrain();
+  for (let y = 1; y <= 48; y += 1) {
+    for (let x = 1; x <= 48; x += 1) {
+      if (terrain.get(x, y) & TERRAIN_MASK_WALL) matrix.set(x, y, 255);
+    }
+  }
+  const roomCallback = (roomName: string): CostMatrix | boolean => (roomName === state.room.name ? matrix : false);
+
+  return state.sources.map((source) => {
+    // source 本体可能是墙；range 1 让终点落在相邻可站的采矿位。
+    const result = PathFinder.search(spawn.pos, { pos: source.pos, range: 1 }, { plainCost: 1, swampCost: 5, roomCallback });
+    return {
+      id: source.id,
+      cost: result.cost,
+      capacity: countSourceCapacity(state.room, source, blocked),
+      assigned: assignedBySource.get(source.id) ?? 0,
+      incomplete: result.incomplete,
+    };
+  });
 }
 
 /** 在 spawn 上方显示正在孵化的 creep 角色；Game.creeps 里还没有该 creep 时跳过。 */

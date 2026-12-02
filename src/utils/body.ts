@@ -5,13 +5,13 @@ export function getCreepBody(role: CreepRole, energy: number): BodyPartConstant[
 
   if (energy >= 550) {
     if (role === CreepRole.HARVESTER) {
-      return [WORK, WORK, CARRY, CARRY, MOVE, MOVE, MOVE];
+      return [WORK, WORK, WORK, CARRY, CARRY, MOVE, MOVE, MOVE];
     }
     if (role === CreepRole.BUILDER) {
       return [WORK, WORK, WORK, CARRY, CARRY, MOVE, MOVE, MOVE];
     }
     if (role === CreepRole.UPGRADER) {
-      return [WORK, WORK, WORK, WORK, CARRY, MOVE, MOVE];
+      return [WORK, WORK, WORK, CARRY, CARRY, MOVE, MOVE, MOVE];
     }
   } else if (energy >= 400) {
     if (role === CreepRole.HARVESTER) {

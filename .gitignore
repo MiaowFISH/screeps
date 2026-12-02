@@ -379,4 +379,5 @@ screeps.json
 # Build artifacts
 tsconfig.temp.json
 *.tsbuildinfo
+.analysis/
 

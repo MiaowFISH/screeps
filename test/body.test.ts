@@ -26,8 +26,9 @@ describe("getCreepBody", () => {
   });
 
   it("returns role-specific bodies at the 550 tier", () => {
-    expect(getCreepBody(CreepRole.HARVESTER, 550)).toEqual(["work", "work", "carry", "carry", "move", "move", "move"]);
+    expect(getCreepBody(CreepRole.HARVESTER, 550)).toEqual(["work", "work", "work", "carry", "carry", "move", "move", "move"]);
     expect(getCreepBody(CreepRole.BUILDER, 550)).toEqual(["work", "work", "work", "carry", "carry", "move", "move", "move"]);
-    expect(getCreepBody(CreepRole.UPGRADER, 550)).toEqual(["work", "work", "work", "work", "carry", "move", "move"]);
+    expect(getCreepBody(CreepRole.UPGRADER, 550)).toEqual(["work", "work", "work", "carry", "carry", "move", "move", "move"]);
+    expect(getCreepBody(CreepRole.UPGRADER, 1200)).toEqual(["work", "work", "work", "carry", "carry", "move", "move", "move"]);
   });
 });

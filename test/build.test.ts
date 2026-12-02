@@ -76,10 +76,14 @@ describe("findExtensionPositions", () => {
 describe("collectForbidden", () => {
   it("unions source/controller neighborhoods with path cells", () => {
     const forbidden = collectForbidden([{ x: 10, y: 10 }], { x: 20, y: 20 }, [
-      [
-        { x: 12, y: 10 },
-        { x: 13, y: 11 },
-      ],
+      {
+        path: [
+          { x: 12, y: 10 },
+          { x: 13, y: 11 },
+        ],
+        cost: 2,
+        incomplete: false,
+      },
     ]);
 
     expect(forbidden.has("9,9")).toBe(true);
@@ -95,6 +99,16 @@ describe("collectForbidden", () => {
     const forbidden = collectForbidden([{ x: 10, y: 10 }], undefined, []);
 
     expect(forbidden.size).toBe(8);
+  });
+
+  it("ignores cells from incomplete paths", () => {
+    const forbidden = collectForbidden([], undefined, [
+      { path: [{ x: 28, y: 40 }], cost: 56, incomplete: true },
+      { path: [{ x: 30, y: 30 }], cost: 10, incomplete: false },
+    ]);
+
+    expect(forbidden.has("28,40")).toBe(false);
+    expect(forbidden.has("30,30")).toBe(true);
   });
 });
 
@@ -121,8 +135,8 @@ describe("BUILD_PRIORITY", () => {
 describe("findRoadPosition", () => {
   it("processes the highest-cost path first and returns only one coordinate", () => {
     const paths = [
-      { path: [{ x: 10, y: 10 }], cost: 2 },
-      { path: [{ x: 20, y: 20 }], cost: 41 },
+      { path: [{ x: 10, y: 10 }], cost: 2, incomplete: false },
+      { path: [{ x: 20, y: 20 }], cost: 41, incomplete: false },
     ];
 
     expect(findRoadPosition(paths, new Set(), new Set(), new Set())).toEqual({ x: 20, y: 20 });
@@ -130,13 +144,14 @@ describe("findRoadPosition", () => {
 
   it("dedupes overlapping path cells", () => {
     const paths = [
-      { path: [{ x: 11, y: 10 }], cost: 41 },
+      { path: [{ x: 11, y: 10 }], cost: 41, incomplete: false },
       {
         path: [
           { x: 11, y: 10 },
           { x: 12, y: 10 },
         ],
         cost: 2,
+        incomplete: false,
       },
     ];
 
@@ -153,6 +168,7 @@ describe("findRoadPosition", () => {
           { x: 13, y: 10 },
         ],
         cost: 10,
+        incomplete: false,
       },
     ];
 
@@ -160,7 +176,30 @@ describe("findRoadPosition", () => {
   });
 
   it("returns undefined when no path cell is buildable", () => {
-    expect(findRoadPosition([{ path: [{ x: 10, y: 10 }], cost: 1 }], new Set(["10,10"]), new Set(), new Set())).toBeUndefined();
+    expect(findRoadPosition([{ path: [{ x: 10, y: 10 }], cost: 1, incomplete: false }], new Set(["10,10"]), new Set(), new Set())).toBeUndefined();
+  });
+
+  it("never paves an incomplete path", () => {
+    const paths = [
+      { path: [{ x: 28, y: 40 }], cost: 56, incomplete: true },
+      { path: [{ x: 40, y: 32 }], cost: 20, incomplete: false },
+    ];
+
+    expect(findRoadPosition(paths, new Set(), new Set(), new Set())).toEqual({ x: 40, y: 32 });
+  });
+
+  it("returns undefined when every path is incomplete", () => {
+    expect(
+      findRoadPosition(
+        [
+          { path: [{ x: 28, y: 40 }], cost: 56, incomplete: true },
+          { path: [{ x: 32, y: 39 }], cost: 50, incomplete: true },
+        ],
+        new Set(),
+        new Set(),
+        new Set(),
+      ),
+    ).toBeUndefined();
   });
 });
 

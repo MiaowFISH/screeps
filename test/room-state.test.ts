@@ -1,8 +1,25 @@
 import { describe, expect, it } from "vitest";
 
-import { collectCountedMemories, collectSpawningMemories } from "../src/room/roomState";
+import { collectBlockingStructureKeys, collectBlockingStructures, collectCountedMemories, collectSpawningMemories } from "../src/room/roomState";
 import { pickSource } from "../src/room/spawn";
 import { CreepRole } from "../src/types";
+
+describe("collectBlockingStructures", () => {
+  it("keeps walls and blocking structures, drops walkable ones", () => {
+    const structures = [
+      { structureType: "constructedWall", pos: { x: 32, y: 39 } },
+      { structureType: "spawn", pos: { x: 41, y: 44 } },
+      { structureType: "road", pos: { x: 28, y: 40 } },
+      { structureType: "container", pos: { x: 34, y: 33 } },
+      { structureType: "rampart", pos: { x: 40, y: 44 } },
+      { structureType: "extractor", pos: { x: 41, y: 15 } },
+    ];
+
+    const blocking = collectBlockingStructures(structures);
+    expect(blocking.map((structure) => structure.structureType)).toEqual(["constructedWall", "spawn"]);
+    expect([...collectBlockingStructureKeys(blocking)].sort()).toEqual(["32,39", "41,44"]);
+  });
+});
 
 describe("collectSpawningMemories", () => {
   it("aligns spawning names with Memory.creeps and skips missing entries", () => {

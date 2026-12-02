@@ -1,4 +1,4 @@
-import type { RoomState } from "./roomState.js";
+import { collectBlockingStructureKeys, findBlockingStructures, type RoomState } from "./roomState.js";
 
 /** 纯函数使用的坐标；与 RoomPosition 解耦，便于单测。 */
 export interface Coord {
@@ -6,10 +6,12 @@ export interface Coord {
   y: number;
 }
 
-/** PathFinder 结果：路径格与成本（incomplete 时按 0 处理，避免 Infinity 抢优先级）。 */
+/** PathFinder 结果：路径格、成本与是否未找到完整路径。 */
 export interface PathResult {
   path: readonly Coord[];
   cost: number;
+  /** PathFinder 未找到完整路径时为 true；这类路径不能用于铺路或建造禁区。 */
+  incomplete: boolean;
 }
 
 /** 房间地形快照：以 "x,y" 为键。 */
@@ -64,15 +66,16 @@ function addNeighborKeys(target: Set<string>, pos: Coord): void {
 }
 
 /**
- * 建造禁区：每个 source 与 controller 的 8 邻域，加上 spawn → source / controller 的路径格。
- * 纯函数，路径由调用方用 PathFinder 计算后传入。
+ * 建造禁区：每个 source 与 controller 的 8 邻域，加上完整路径的路径格。
+ * incomplete 路径只到不了目标，不能代表真实通道，直接忽略。
  */
-export function collectForbidden(sources: readonly Coord[], controller: Coord | undefined, paths: ReadonlyArray<readonly Coord[]>): Set<string> {
+export function collectForbidden(sources: readonly Coord[], controller: Coord | undefined, paths: readonly PathResult[]): Set<string> {
   const forbidden = new Set<string>();
   for (const source of sources) addNeighborKeys(forbidden, source);
   if (controller) addNeighborKeys(forbidden, controller);
-  for (const path of paths) {
-    for (const position of path) forbidden.add(positionKey(position.x, position.y));
+  for (const result of paths) {
+    if (result.incomplete) continue;
+    for (const position of result.path) forbidden.add(positionKey(position.x, position.y));
   }
   return forbidden;
 }
@@ -192,6 +195,33 @@ export const BUILD_PRIORITY: readonly BuildTarget[] = ["extension", "tower", "st
 /** 意外失败（非 RCL 不足 / 非位置不可用）每个房间每种类型只记录一次。 */
 const loggedBuildFailures = new Set<string>();
 
+/**
+ * 上次规划没有产出（没新建、没清理工地）时的输入签名。
+ * 签名相同说明影响铺路与选址的输入没变，重算必然得到同样结果，直接跳过每 tick 的
+ * 地形快照、PathFinder 与候选扫描。
+ * 签名包含身份而非数量：阻挡结构的 type + 位置（排序）、己方结构与工地的 id（排序）、
+ * spawn id 与各目标数量。只比数量会漏掉「工地完成 + 新工地创建」「结构拆了在别处重建」
+ * 这类数量不变但位置/身份变化的输入。
+ */
+const planSignatures = new Map<string, string>();
+
+function planSignature(state: RoomState, targets: StructureTargets): string {
+  const blocking = findBlockingStructures(state.room)
+    .map((structure) => `${structure.structureType}@${structure.pos.x},${structure.pos.y}`)
+    .sort()
+    .join("|");
+  const structures = state.structures
+    .map((structure) => structure.id)
+    .sort()
+    .join(",");
+  const sites = state.constructionSites
+    .map((site) => site.id)
+    .sort()
+    .join(",");
+  const spawn = state.spawns[0]?.id ?? "";
+  return `${blocking}#${structures}#${sites}#${spawn}#${targets.extension},${targets.tower},${targets.storage}`;
+}
+
 function structureConstant(type: TargetType): BuildableStructureConstant {
   if (type === "extension") return STRUCTURE_EXTENSION;
   if (type === "tower") return STRUCTURE_TOWER;
@@ -225,9 +255,9 @@ function priorityTargetsBuilt(state: RoomState, targets: StructureTargets): bool
   return TARGET_ORDER.every((type) => countStructures(state, type) >= targets[type]);
 }
 
-/** structures + construction sites 的占用坐标。 */
+/** 阻挡结构 + 己方 structures + construction sites 的占用坐标。 */
 function collectOccupied(state: RoomState): Set<string> {
-  const occupied = new Set<string>();
+  const occupied = collectBlockingStructureKeys(findBlockingStructures(state.room));
   for (const structure of state.structures) {
     occupied.add(positionKey(structure.pos.x, structure.pos.y));
   }
@@ -243,7 +273,7 @@ function collectOccupied(state: RoomState): Set<string> {
  */
 function computePaths(state: RoomState, spawn: StructureSpawn, terrain: TerrainSnapshot): PathResult[] {
   const matrix = new PathFinder.CostMatrix();
-  for (const structure of state.structures) {
+  for (const structure of findBlockingStructures(state.room)) {
     matrix.set(structure.pos.x, structure.pos.y, 255);
   }
   for (let y = 1; y <= 48; y += 1) {
@@ -255,13 +285,14 @@ function computePaths(state: RoomState, spawn: StructureSpawn, terrain: TerrainS
 
   const paths: PathResult[] = [];
   for (const source of state.sources) {
-    const result = PathFinder.search(spawn.pos, source.pos, { plainCost: 1, swampCost: 5, roomCallback });
-    paths.push({ path: result.path, cost: result.incomplete ? 0 : result.cost });
+    // source 本体可能是墙；range 1 让终点落在相邻可站的采矿位（如 (32,39)）。
+    const result = PathFinder.search(spawn.pos, { pos: source.pos, range: 1 }, { plainCost: 1, swampCost: 5, roomCallback });
+    paths.push({ path: result.path, cost: result.cost, incomplete: result.incomplete });
   }
   const controller = state.room.controller;
   if (controller) {
-    const result = PathFinder.search(spawn.pos, controller.pos, { plainCost: 1, swampCost: 5, roomCallback });
-    paths.push({ path: result.path, cost: result.incomplete ? 0 : result.cost });
+    const result = PathFinder.search(spawn.pos, { pos: controller.pos, range: 1 }, { plainCost: 1, swampCost: 5, roomCallback });
+    paths.push({ path: result.path, cost: result.cost, incomplete: result.incomplete });
   }
   return paths;
 }
@@ -299,7 +330,7 @@ export function findRoadPosition(
   occupied: ReadonlySet<string>,
   endpoints: ReadonlySet<string>,
 ): Coord | undefined {
-  const ordered = [...paths].sort((a, b) => b.cost - a.cost);
+  const ordered = paths.filter((result) => !result.incomplete).sort((a, b) => b.cost - a.cost);
   const seen = new Set<string>();
   for (const { path } of ordered) {
     for (const position of path) {
@@ -360,13 +391,17 @@ export function planConstruction(state: RoomState): void {
   const hasExtensionSite = state.constructionSites.some((site) => site.structureType === STRUCTURE_EXTENSION);
   if (!hasMissing && !hasExtensionSite && !roadsUnlocked) return;
 
+  // 上 tick 没有任何产出且输入没变：重算只会得到同样的结果，直接跳过。
+  const signature = planSignature(state, targets);
+  if (planSignatures.get(state.room.name) === signature) return;
+
   // 只在需要放新工地或检查旧工地时计算地形、路径与禁区。
   const terrain = collectTerrainSnapshot(state.room);
   const paths = computePaths(state, spawn, terrain);
   const forbidden = collectForbidden(
     state.sources.map((source) => source.pos),
     controller?.pos,
-    paths.map((result) => result.path),
+    paths,
   );
 
   // 每 tick 最多清理 1 个落在禁区内的 extension 工地；tower/storage 工地不动。
@@ -404,4 +439,7 @@ export function planConstruction(state: RoomState): void {
 
     if (candidates.length > 0 && tryCreate(state.room, candidates, structureConstant(type))) return;
   }
+
+  // 本 tick 没有新建/清理工地：输入不变就不必重复计算。
+  planSignatures.set(state.room.name, signature);
 }
