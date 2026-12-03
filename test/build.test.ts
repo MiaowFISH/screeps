@@ -71,18 +71,19 @@ describe("getStructureTargets", () => {
 });
 
 describe("collectOccupiedKeys", () => {
-  it("unions structures, sites, roads, sources, controller and minerals", () => {
+  it("unions structures, sites, roads, containers, sources, controller and minerals", () => {
     const occupied = collectOccupiedKeys({
       blockingStructures: [key(1, 1)],
       structures: [key(2, 2)],
       constructionSites: [key(3, 3)],
       roads: [key(4, 4)],
+      containers: [key(8, 8)],
       sources: [key(5, 5)],
       controller: key(6, 6),
       minerals: [key(7, 7)],
     });
 
-    expect([...occupied].sort()).toEqual(["1,1", "2,2", "3,3", "4,4", "5,5", "6,6", "7,7"]);
+    expect([...occupied].sort()).toEqual(["1,1", "2,2", "3,3", "4,4", "5,5", "6,6", "7,7", "8,8"]);
   });
 
   it("tolerates a room without controller", () => {
@@ -91,6 +92,7 @@ describe("collectOccupiedKeys", () => {
       structures: [],
       constructionSites: [],
       roads: [{ pos: { x: 4, y: 4 } }],
+      containers: [],
       sources: [],
       controller: undefined,
       minerals: [],

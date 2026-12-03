@@ -65,26 +65,59 @@ export interface BuildTargetSite {
   structureType: string;
   progress: number;
   progressTotal: number;
+  /** 工地坐标；提供 sources/spawns 时用于按距离排序。 */
+  pos?: Coord;
+}
+
+/** 距离排序的锚点（source/spawn 只需提供 pos）。 */
+export interface BuildTargetOptions {
+  readonly sources?: ReadonlyArray<{ readonly pos: Coord }>;
+  readonly spawns?: ReadonlyArray<{ readonly pos: Coord }>;
+}
+
+/** 无坐标或没有锚点时返回 +∞，让后续 id 兜底生效。 */
+function nearestAnchorRange(pos: Coord | undefined, anchors: ReadonlyArray<{ readonly pos: Coord }> | undefined): number {
+  if (!pos || !anchors || anchors.length === 0) return Number.POSITIVE_INFINITY;
+  let nearest = Number.POSITIVE_INFINITY;
+  for (const anchor of anchors) {
+    nearest = Math.min(nearest, rangeBetween(pos, anchor.pos));
+  }
+  return nearest;
 }
 
 /**
- * 房间共享建造目标：进度比例最高者；比例相同 extension → road → 其它，再按 id 升序。
+ * 房间共享建造目标：进度比例最高者先收尾；比例相同 extension → road → 其它；
+ * 再按到 source、spawn 的切比雪夫距离由近到远，最后按 id 升序。
  * 所有 builder 与 harvester 的 fallback 建造都使用同一函数，避免各自选最近工地。
  */
-export function pickBuildTargetId(sites: readonly BuildTargetSite[]): string | undefined {
+export function pickBuildTargetId(sites: readonly BuildTargetSite[], options: BuildTargetOptions = {}): string | undefined {
   let best: BuildTargetSite | undefined;
   let bestRatio = -1;
   let bestRank = 0;
+  let bestSourceRange = Number.POSITIVE_INFINITY;
+  let bestSpawnRange = Number.POSITIVE_INFINITY;
 
   for (const site of sites) {
     const ratio = site.progressTotal > 0 ? site.progress / site.progressTotal : 0;
     const rank = site.structureType === "extension" ? 0 : site.structureType === "road" ? 1 : 2;
-    const better = best === undefined || ratio > bestRatio || (ratio === bestRatio && (rank < bestRank || (rank === bestRank && site.id < best.id)));
+    const sourceRange = nearestAnchorRange(site.pos, options.sources);
+    const spawnRange = nearestAnchorRange(site.pos, options.spawns);
+    const better =
+      best === undefined ||
+      ratio > bestRatio ||
+      (ratio === bestRatio &&
+        (rank < bestRank ||
+          (rank === bestRank &&
+            (sourceRange < bestSourceRange ||
+              (sourceRange === bestSourceRange &&
+                (spawnRange < bestSpawnRange || (spawnRange === bestSpawnRange && site.id < best.id)))))));
 
     if (better) {
       best = site;
       bestRatio = ratio;
       bestRank = rank;
+      bestSourceRange = sourceRange;
+      bestSpawnRange = spawnRange;
     }
   }
 
@@ -478,6 +511,7 @@ export interface OccupiedPositions {
   structures: readonly Positioned[];
   constructionSites: readonly Positioned[];
   roads: readonly Positioned[];
+  containers: readonly Positioned[];
   sources: readonly Positioned[];
   controller: Positioned | undefined;
   minerals: readonly Positioned[];
@@ -489,7 +523,7 @@ export interface OccupiedPositions {
  */
 export function collectOccupiedKeys(input: OccupiedPositions): Set<string> {
   const occupied = new Set<string>();
-  const lists = [input.blockingStructures, input.structures, input.constructionSites, input.roads, input.sources, input.minerals];
+  const lists = [input.blockingStructures, input.structures, input.constructionSites, input.roads, input.containers, input.sources, input.minerals];
   for (const list of lists) {
     for (const item of list) occupied.add(positionKey(item.pos.x, item.pos.y));
   }
@@ -497,14 +531,15 @@ export function collectOccupiedKeys(input: OccupiedPositions): Set<string> {
   return occupied;
 }
 
-/** 阻挡结构 + 己方 structures + 工地 + road/source/controller/mineral 的占用坐标。 */
-function collectOccupied(state: RoomState): Set<string> {
+/** 阻挡结构 + 己方 structures + 工地 + road/container/source/controller/mineral 的占用坐标。 */
+function collectOccupied(state: RoomState, roads?: readonly Positioned[]): Set<string> {
   return collectOccupiedKeys({
     blockingStructures: findBlockingStructures(state.room),
     structures: state.structures,
     constructionSites: state.constructionSites,
-    // road 可行走，可能不在 FIND_MY_STRUCTURES 里；显式补一次，避免新工地反复选到 road 格。
-    roads: state.room.find(FIND_STRUCTURES, { filter: (structure) => structure.structureType === STRUCTURE_ROAD }),
+    // road/container 可行走，可能不在 FIND_MY_STRUCTURES 里；显式补齐，避免新工地反复选到这些格。
+    roads: roads ?? state.room.find(FIND_STRUCTURES, { filter: (structure) => structure.structureType === STRUCTURE_ROAD }),
+    containers: state.containers,
     sources: state.sources,
     controller: state.room.controller,
     minerals: state.room.find(FIND_MINERALS),
@@ -652,9 +687,9 @@ function collectAccessBlocked(state: RoomState): Set<string> {
  * 蓝图分支的跳过签名：结构数、己方工地数、RCL 任一变化才重新扫描/排序蓝图。
  * 每 tick 最多一个动作；数量不变且上一轮没有动作时，重算必然还是 “none”。
  */
-function blueprintPlanSignature(state: RoomState, blueprint: RoomBlueprint, mySiteCount: number): string {
+function blueprintPlanSignature(state: RoomState, blueprint: RoomBlueprint, mySiteCount: number, roadCount: number): string {
   const rcl = state.room.controller?.level ?? 0;
-  return `blueprint:${blueprint.rcl}:${rcl}:${state.structures.length}:${mySiteCount}`;
+  return `blueprint:${blueprint.rcl}:${rcl}:${state.structures.length}:${mySiteCount}:${roadCount}`;
 }
 
 /**
@@ -667,11 +702,16 @@ function planBlueprintConstruction(state: RoomState, blueprint: RoomBlueprint): 
   for (const site of state.constructionSites) {
     if (site.my) mySiteCount += 1;
   }
-  const signature = blueprintPlanSignature(state, blueprint, mySiteCount);
+  // road 是中立结构，不在 FIND_MY_STRUCTURES 里；签名必须包含 road 数量，否则 road 掉落后仍会命中缓存。
+  // 无 roads 快照时用 -1 占位，避免签名检查前额外 find 一次。
+  const signature = blueprintPlanSignature(state, blueprint, mySiteCount, state.roads?.length ?? -1);
   if (planSignatures.get(state.room.name) === signature) return;
 
   const terrain = collectTerrainSnapshot(state.room);
-  const built = collectOccupied(state);
+  const roads =
+    state.roads ??
+    (state.room.find(FIND_STRUCTURES, { filter: (structure) => structure.structureType === STRUCTURE_ROAD }) as StructureRoad[]);
+  const built = collectOccupied(state, roads);
   const sites: BlueprintSite[] = state.constructionSites.map((site) => ({
     id: site.id,
     structureType: site.structureType,
@@ -691,7 +731,14 @@ function planBlueprintConstruction(state: RoomState, blueprint: RoomBlueprint): 
   }
 
   if (action.kind === "build") {
-    tryCreate(state.room, [{ x: action.x, y: action.y }], action.structureType);
+    if (!tryCreate(state.room, [{ x: action.x, y: action.y }], action.structureType)) {
+      // 输入未变且创建失败时会每 tick 重试；记录一次即可看到卡住的蓝图格。
+      const key = `blueprint:${state.room.name}:${action.structureType}:${action.x},${action.y}`;
+      if (!loggedBuildFailures.has(key)) {
+        loggedBuildFailures.add(key);
+        console.log(`[blueprint] ${state.room.name} create ${action.structureType}@${action.x},${action.y} failed`);
+      }
+    }
     return;
   }
 

@@ -64,7 +64,7 @@ function runFillerMode(creep: Creep, state: RoomState): void {
     if (deliverEnergy(creep, state)) return;
 
     const constructionSites = state.constructionSites;
-    const targetId = pickBuildTargetId(constructionSites);
+    const targetId = pickBuildTargetId(constructionSites, { sources: state.sources, spawns: state.spawns });
     const target = targetId ? constructionSites.find((site) => site.id === targetId) : undefined;
     if (target) {
       creep.say("🚧 build");

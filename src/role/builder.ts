@@ -78,7 +78,7 @@ function buildAtStand(creep: Creep, target: ConstructionSite, state: RoomState):
 
 /** 建造优先，没有工地时升级 controller；直到能量耗尽。 */
 function buildOrUpgrade(creep: Creep, state: RoomState): void {
-  const targetId = pickBuildTargetId(state.constructionSites);
+  const targetId = pickBuildTargetId(state.constructionSites, { sources: state.sources, spawns: state.spawns });
   const target = targetId ? state.constructionSites.find((site) => site.id === targetId) : undefined;
 
   if (target) {

@@ -138,7 +138,7 @@ export const run = (creep: Creep, state: RoomState): void => {
       // Priority 2: 与 builder 共用同一目标：进度比例最高者，比例相同 extension → road → 其它。
       const constructionSites = state.constructionSites;
       if (constructionSites.length > 0) {
-        const targetId = pickBuildTargetId(constructionSites);
+        const targetId = pickBuildTargetId(constructionSites, { sources: state.sources, spawns: state.spawns });
         const target = targetId ? constructionSites.find((site) => site.id === targetId) : undefined;
         if (target) {
           creep.say("🚧 build");

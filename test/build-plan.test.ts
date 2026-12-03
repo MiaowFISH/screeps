@@ -286,6 +286,31 @@ describe("planConstruction tower 工地清理", () => {
   });
 });
 
+describe("planConstruction 蓝图 road 掉落后补建", () => {
+  it("已建成 road 从房间消失后签名变化并补建工地", () => {
+    const blueprint = ROOM_BLUEPRINTS.E28S57;
+    if (!blueprint) throw new Error("missing E28S57 blueprint");
+    const extensions = blueprint.extensions.map((point, index) => structure(STRUCTURE_EXTENSION, point.x, point.y, `decay-ext-${index}`));
+    const roads = blueprint.roads.map((point, index) => structure(STRUCTURE_ROAD, point.x, point.y, `decay-road-${index}`));
+    const room = makeRoom("E28S57", [...extensions, ...roads]);
+    const intact = makeState(room, [...extensions, ...roads]);
+    intact.roads = roads as unknown as StructureRoad[];
+
+    planConstruction(intact);
+    expect(room.createConstructionSite).not.toHaveBeenCalled();
+
+    const lost = blueprint.roads[0];
+    if (!lost) throw new Error("missing blueprint road");
+    const remainingRoads = roads.filter((road) => road.pos.x !== lost.x || road.pos.y !== lost.y);
+    const decayed = makeState(room, [...extensions, ...remainingRoads]);
+    decayed.roads = remainingRoads as unknown as StructureRoad[];
+
+    planConstruction(decayed);
+
+    expect(room.createConstructionSite).toHaveBeenCalledWith(lost.x, lost.y, STRUCTURE_ROAD);
+  });
+});
+
 describe("planConstruction 蓝图模式输入未变时跳过重复扫描", () => {
   it("蓝图无动作时缓存签名，工地数量变化后重新扫描并清理", () => {
     const blueprint = ROOM_BLUEPRINTS.E28S57;

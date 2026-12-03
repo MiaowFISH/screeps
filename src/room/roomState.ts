@@ -15,6 +15,8 @@ export interface RoomState {
   towers: StructureTower[];
   /** container 不在 FIND_MY_STRUCTURES 里；builder/upgrader 取能时单独作为来源。 */
   containers: StructureContainer[];
+  /** road 同样是中立结构，不在 FIND_MY_STRUCTURES 里；蓝图签名与占用判定需要。 */
+  roads?: StructureRoad[];
   /** 本房掉落的能量（已按 MIN_PICKUP_ENERGY 过滤），harvester 空手时顺路拾取。 */
   droppedEnergy: Resource[];
   /** 本房墓碑；harvester 空手且附近有能量时顺路取走。 */
@@ -129,13 +131,15 @@ export function collectRoomState(room: Room, creeps: Creep[]): RoomState {
     }
   }
 
-  // container 不在 FIND_MY_STRUCTURES 里，但 builder/upgrader 可以从这里取能。
-  const containers = room.find(FIND_STRUCTURES, { filter: (structure) => structure.structureType === STRUCTURE_CONTAINER }) as StructureContainer[];
+  // container/road 都是中立结构，不在 FIND_MY_STRUCTURES 里；一次全结构扫描同时供取能、蓝图与维修使用。
+  const allStructures = room.find(FIND_STRUCTURES);
+  const containers = allStructures.filter((structure): structure is StructureContainer => structure.structureType === STRUCTURE_CONTAINER);
+  const roads = allStructures.filter((structure): structure is StructureRoad => structure.structureType === STRUCTURE_ROAD);
   const droppedEnergy = room.find(FIND_DROPPED_RESOURCES, { filter: (resource) => resource.resourceType === RESOURCE_ENERGY && resource.amount >= MIN_PICKUP_ENERGY });
   const tombstones = room.find(FIND_TOMBSTONES);
 
-  // 没有 tower 的房间不需要维修候选，避免无谓的全结构扫描。
-  const damagedStructures = towers.length > 0 ? room.find(FIND_STRUCTURES, { filter: (structure) => structure.hits < structure.hitsMax }) : [];
+  // 没有 tower 的房间不需要维修候选，避免无谓的全结构过滤。
+  const damagedStructures = towers.length > 0 ? allStructures.filter((structure) => structure.hits < structure.hitsMax) : [];
   const spawningMemories = collectSpawningMemories(spawns, Memory.creeps);
 
   // builder/upgrader 取 sources[0]：有 spawn 时优先离 spawn 最近的 source，无 spawn 保持原序。
@@ -154,6 +158,7 @@ export function collectRoomState(room: Room, creeps: Creep[]): RoomState {
     spawns,
     towers,
     containers,
+    roads,
     droppedEnergy,
     tombstones,
     damagedStructures,
