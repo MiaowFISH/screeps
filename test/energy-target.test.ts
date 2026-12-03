@@ -71,6 +71,21 @@ describe("deliverEnergy retry", () => {
 });
 
 describe("withdrawEnergy retry", () => {
+  it("clamps the requested amount to what a single extension holds", () => {
+    const extension = { id: "extension", structureType: STRUCTURE_EXTENSION, pos: { x: 1, y: 1 }, store: { getUsedCapacity: () => 50 } };
+    const withdraw = vi.fn<(target: unknown, resourceType: string, amount?: number) => number>(() => OK);
+    const creep = {
+      store: { getFreeCapacity: () => 100 },
+      pos: { getRangeTo: () => 1 },
+      withdraw,
+    };
+    const state = { room: { energyAvailable: 550 }, structures: [extension], containers: [] };
+
+    expect(withdrawEnergy(creep as unknown as Creep, state as unknown as RoomState)).toBe(true);
+    expect(withdraw).toHaveBeenCalledTimes(1);
+    expect(withdraw).toHaveBeenCalledWith(extension, RESOURCE_ENERGY, 50);
+  });
+
   it("falls through to containers when the extension is drained by a teammate", () => {
     const extension = { id: "extension", structureType: STRUCTURE_EXTENSION, pos: { x: 1, y: 1 }, store: { getUsedCapacity: () => 50 } };
     const container = { id: "container", structureType: STRUCTURE_CONTAINER, pos: { x: 2, y: 2 }, store: { getUsedCapacity: () => 100 } };

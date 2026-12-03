@@ -135,7 +135,14 @@ function withdrawFromGroup<T extends EnergyPickup & Structure>(creep: Creep, tar
   for (;;) {
     const target = closestExcluding(creep, targets, attempted);
     if (!target) return false;
-    const result = creep.withdraw(target, RESOURCE_ENERGY, amount);
+    // 一个 extension 只有 50 能量，而 2-CARRY creep 的计划支取量是 100：
+    // 显式传入超过单个目标存量的 amount 会被引擎判定为 ERR_NOT_ENOUGH_RESOURCES。
+    const available = target.store?.getUsedCapacity(RESOURCE_ENERGY) ?? amount;
+    if (available <= 0) {
+      attempted.add(target.id);
+      continue;
+    }
+    const result = creep.withdraw(target, RESOURCE_ENERGY, Math.min(amount, available));
     if (result === ERR_NOT_IN_RANGE) {
       moveCreepTo(creep, target, { range: 1, visualizePathStyle: { stroke: "#ffffff" } });
       return true;
