@@ -1,12 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import { planConstruction } from "../src/room/build";
+import { diamondLattice } from "../src/room/layout";
 import type { RoomState } from "../src/room/roomState";
+
+type CreateSiteMock = Mock<(x: number, y: number, structureType: string) => number>;
 
 interface FakeStructure {
   id: string;
   structureType: string;
   pos: { x: number; y: number };
+  hits?: number;
 }
 
 interface FakeSite extends FakeStructure {
@@ -15,10 +19,11 @@ interface FakeSite extends FakeStructure {
 
 interface FakeRoom {
   name: string;
+  memory: RoomMemory;
   controller: { level: number; my: boolean; pos: { x: number; y: number } };
   find: (type: number, options?: { filter?: (structure: FakeStructure) => boolean }) => FakeStructure[];
-  getTerrain: () => { get: () => number };
-  createConstructionSite: () => number;
+  getTerrain: () => { get: (x: number, y: number) => number };
+  createConstructionSite: CreateSiteMock;
 }
 
 const search = vi.fn<(from: unknown, to: unknown, options: unknown) => { path: Array<{ x: number; y: number }>; cost: number; incomplete: boolean }>();
@@ -39,13 +44,14 @@ function site(structureType: string, x: number, y: number, id = `site-${structur
 function makeRoom(name: string, structures: FakeStructure[], terrainGet: (x: number, y: number) => number = () => 0): FakeRoom {
   return {
     name,
+    memory: {},
     controller: { level: 3, my: true, pos: position(20, 20) },
     find: (type, options) => {
       if (type !== FIND_STRUCTURES) return [];
       return options?.filter ? structures.filter(options.filter) : structures;
     },
     getTerrain: () => ({ get: terrainGet }),
-    createConstructionSite: vi.fn<() => number>(() => OK),
+    createConstructionSite: vi.fn<(x: number, y: number, structureType: string) => number>(() => OK),
   };
 }
 
@@ -54,7 +60,7 @@ function makeState(room: FakeRoom, structures: FakeStructure[], sites: FakeSite[
     room: room as unknown as Room,
     creeps: [],
     sources: [{ id: "source-a", pos: position(30, 30) } as unknown as Source],
-    structures: structures as unknown as AnyStructure[],
+    structures: structures as unknown as AnyOwnedStructure[],
     constructionSites: sites as unknown as ConstructionSite[],
     hostiles: [],
     spawns: [{ id: "spawn-a", pos: position(10, 10) } as unknown as StructureSpawn],
@@ -64,12 +70,28 @@ function makeState(room: FakeRoom, structures: FakeStructure[], sites: FakeSite[
   };
 }
 
-/** RCL3 目标：10 extension + 1 tower；全部建成后 roadsUnlocked，每 tick 都会规划道路。 */
+/** RCL3 目标：10 extension + 1 tower；全部建成。 */
 function builtTargets(): FakeStructure[] {
   const structures: FakeStructure[] = [];
   for (let index = 0; index < 10; index += 1) structures.push(structure(STRUCTURE_EXTENSION, 11 + index, 10));
   structures.push(structure(STRUCTURE_TOWER, 11, 12));
   return structures;
+}
+
+/** 缺 1 个 extension 的 RCL3 输入：规划会完整跑一遍，但创建工地的 mock 可拒绝。 */
+function partialTargets(): FakeStructure[] {
+  return builtTargets().slice(1);
+}
+
+/** 预先把 spawn 周边菱形骨架（含 8 邻接访问环）全部铺成 road，用于验证“无产出时缓存签名”。 */
+function pavedLattice(): FakeStructure[] {
+  const cells = diamondLattice({ x: 10, y: 10 }, 7, 7, 3);
+  for (let dy = -1; dy <= 1; dy += 1) {
+    for (let dx = -1; dx <= 1; dx += 1) {
+      if (dx !== 0 || dy !== 0) cells.push({ x: 10 + dx, y: 10 + dy });
+    }
+  }
+  return cells.map((cell) => structure(STRUCTURE_ROAD, cell.x, cell.y));
 }
 
 beforeEach(() => {
@@ -100,58 +122,107 @@ beforeEach(() => {
 
 describe("planConstruction 输入未变时跳过重复规划", () => {
   it("同一输入下只在第一个 tick 跑 PathFinder", () => {
-    const structures = builtTargets();
+    const structures = [...partialTargets(), ...pavedLattice()];
     const room = makeRoom("W1N1", structures);
+    room.createConstructionSite.mockReturnValue(ERR_INVALID_TARGET);
     const state = makeState(room, structures);
 
     planConstruction(state);
-    expect(search).toHaveBeenCalledTimes(2);
-    expect(room.createConstructionSite).not.toHaveBeenCalled();
+    expect(search).toHaveBeenCalledTimes(3);
 
     planConstruction(state);
-    expect(search).toHaveBeenCalledTimes(2);
+    expect(search).toHaveBeenCalledTimes(3);
   });
 
   it("结构数量变化后重新规划", () => {
-    const structures = builtTargets();
+    const structures = [...partialTargets(), ...pavedLattice()];
     const room = makeRoom("W2N2", structures);
+    room.createConstructionSite.mockReturnValue(ERR_INVALID_TARGET);
     const state = makeState(room, structures);
 
     planConstruction(state);
-    expect(search).toHaveBeenCalledTimes(2);
+    expect(search).toHaveBeenCalledTimes(3);
 
-    structures.push(structure(STRUCTURE_ROAD, 5, 5));
+    structures.push(structure(STRUCTURE_ROAD, 30, 30));
     planConstruction(state);
-    expect(search).toHaveBeenCalledTimes(4);
+    expect(search).toHaveBeenCalledTimes(6);
   });
 
   it("结构数量不变但身份/位置变化后重新规划", () => {
-    const structures = builtTargets();
+    const structures = [...partialTargets(), ...pavedLattice()];
     const room = makeRoom("W4N4", structures);
+    room.createConstructionSite.mockReturnValue(ERR_INVALID_TARGET);
     const state = makeState(room, structures);
 
     planConstruction(state);
-    expect(search).toHaveBeenCalledTimes(2);
+    expect(search).toHaveBeenCalledTimes(3);
 
     structures[0] = structure(STRUCTURE_EXTENSION, 25, 25, "extension-moved");
     planConstruction(state);
-    expect(search).toHaveBeenCalledTimes(4);
+    expect(search).toHaveBeenCalledTimes(6);
   });
 
   it("工地数量不变但身份/位置变化后重新规划", () => {
-    const structures = builtTargets();
+    const structures = [
+      ...partialTargets()
+        .filter((item) => item.structureType === STRUCTURE_EXTENSION)
+        .slice(0, 9),
+      ...pavedLattice(),
+    ];
     const sites = [site(STRUCTURE_EXTENSION, 40, 40)];
     const room = makeRoom("W5N5", structures);
+    room.createConstructionSite.mockReturnValue(ERR_INVALID_TARGET);
     const state = makeState(room, structures, sites);
 
     planConstruction(state);
-    expect(search).toHaveBeenCalledTimes(2);
-    expect(room.createConstructionSite).not.toHaveBeenCalled();
+    expect(search).toHaveBeenCalledTimes(3);
 
     sites[0] = site(STRUCTURE_EXTENSION, 41, 41, "site-moved");
     planConstruction(state);
-    expect(search).toHaveBeenCalledTimes(4);
+    expect(search).toHaveBeenCalledTimes(6);
+  });
+
+  it("does not create road sites automatically", () => {
+    const structures = builtTargets();
+    const room = makeRoom("W8N8", structures);
+    const state = makeState(room, structures);
+
+    planConstruction(state);
+
     expect(room.createConstructionSite).not.toHaveBeenCalled();
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it("skips everything when the room is manually laid out", () => {
+    const structures = partialTargets();
+    const room = makeRoom("W9N9", structures);
+    room.memory.manualLayout = true;
+    const state = makeState(room, structures);
+
+    planConstruction(state);
+
+    expect(search).not.toHaveBeenCalled();
+    expect(room.createConstructionSite).not.toHaveBeenCalled();
+  });
+
+  it("does not plan dismantling or pave through a wall", () => {
+    const structures = partialTargets();
+    structures.push({ id: "wall-a", structureType: "constructedWall", pos: position(15, 15), hits: 1000 });
+    const room = makeRoom("W9N9", structures);
+    const state = makeState(room, structures);
+
+    search.mockImplementation((from) => {
+      const origin = from as { x: number; y: number };
+      if (origin.x === 10 && origin.y === 10) return { path: [position(15, 15)], cost: 5, incomplete: false };
+      return { path: [], cost: 0, incomplete: false };
+    });
+
+    planConstruction(state);
+
+    expect(Memory.rooms?.W9N9).toBeUndefined();
+    for (const call of room.createConstructionSite.mock.calls) {
+      expect(call[2]).not.toBe("road");
+    }
   });
 
   it("成功创建工地后下一 tick 继续规划，不缓存", () => {
@@ -161,11 +232,11 @@ describe("planConstruction 输入未变时跳过重复规划", () => {
 
     planConstruction(state);
     expect(room.createConstructionSite).toHaveBeenCalledTimes(1);
-    expect(search).toHaveBeenCalledTimes(2);
+    expect(search).toHaveBeenCalledTimes(3);
 
     planConstruction(state);
     expect(room.createConstructionSite).toHaveBeenCalledTimes(2);
-    expect(search).toHaveBeenCalledTimes(4);
+    expect(search).toHaveBeenCalledTimes(6);
   });
 });
 

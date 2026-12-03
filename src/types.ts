@@ -10,6 +10,16 @@ declare global {
     rooms?: Record<string, RoomConfig>;
   }
 
+  /** 本 tick 的路径质量；由 path.ts 统计、main 写入 Memory.stats。 */
+  interface MovementStats {
+    /** 本 tick 新计算的路径数（缓存命中不计）。 */
+    pathCalls: number;
+    /** 所有新路径的转向总数。 */
+    turns: number;
+    /** 单条路径的最大转向数。 */
+    maxTurns: number;
+  }
+
   /** Memory.stats 里的单房间快照。 */
   interface RoomStats {
     rcl: number;
@@ -28,12 +38,26 @@ declare global {
     /** 清理后 Memory.creeps 的条目数：含正在孵化的 creep，与 Game.creeps 的数量可能不同。 */
     creeps: number;
     rooms: Record<string, RoomStats>;
+    /** 本 tick 的路径转向统计，便于线上观测拉直效果。 */
+    movement?: MovementStats;
+  }
+
+  /** 连续原地不动时记录的脱困状态。 */
+  interface StuckMemory {
+    x: number;
+    y: number;
+    /** 同格且零疲劳的连续 tick 数。 */
+    ticks: number;
+    /** 已尝试的随机脱困次数。 */
+    attempts: number;
   }
 
   /** 单房间运行期状态；缺省视为空。 */
   interface RoomMemory {
     /** spawn 开始等待目标身体成本的 tick；undefined 表示未在等待。 */
     spawnWaitSince?: number;
+    /** true 时 planConstruction 完全跳过：布局由玩家手动规划。 */
+    manualLayout?: boolean;
   }
 
   interface Memory {
@@ -49,8 +73,13 @@ declare global {
     building?: boolean;
     working?: boolean;
     upgrading?: boolean;
-    targetConstructionSite?: string; // ID of the construction site being built
     sourceId?: string; // ID of the assigned energy source for harvesters
+    /** 当前认领的采矿位；source 变更或进入投递/建造模式后失效。 */
+    miningSpot?: { x: number; y: number; sourceId: string };
+    /** builder 空手等待 harvester 投递的连续 tick 数；取到能量或回退采矿时清零。 */
+    energyWaitTicks?: number;
+    /** 移动卡住检测；到达目标或换目标后由移动代码清理。 */
+    stuck?: StuckMemory;
   }
 }
 

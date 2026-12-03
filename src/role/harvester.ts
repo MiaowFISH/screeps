@@ -1,6 +1,10 @@
+import { pickBuildTargetId } from "../room/build.js";
+import { controllerNeedsTopUp } from "../room/controller.js";
+import { harvestAtSpot } from "../room/mining.js";
 import { collectCountedMemories, type RoomState } from "../room/roomState.js";
 import { CreepRole } from "../types.js";
-import { isWorking } from "./energy.js";
+import { moveCreepTo } from "../utils/path.js";
+import { deliverEnergy, isWorking } from "./energy.js";
 
 /**
  * Find the best available source for a harvester
@@ -43,14 +47,6 @@ function findBestSource(creep: Creep, state: RoomState): Source | null {
   return bestSource;
 }
 
-/** 可作为能量投递目标的己方结构：有剩余容量的 spawn / extension / tower。 */
-function isEnergyTarget(structure: AnyOwnedStructure): structure is StructureSpawn | StructureExtension | StructureTower {
-  return (
-    (structure.structureType === STRUCTURE_SPAWN || structure.structureType === STRUCTURE_EXTENSION || structure.structureType === STRUCTURE_TOWER) &&
-    structure.store.getFreeCapacity(RESOURCE_ENERGY) > 0
-  );
-}
-
 /**
  * Harvester role - Collects energy from sources and delivers to spawn/extensions/towers
  * When energy storage is full, performs backup tasks (building or upgrading)
@@ -81,45 +77,38 @@ export const run = (creep: Creep, state: RoomState): void => {
     }
 
     if (source) {
-      const result = creep.harvest(source);
-      if (result === ERR_NOT_IN_RANGE) {
-        creep.moveTo(source, { range: 1, visualizePathStyle: { stroke: "#ffaa00" } });
-      } else if (result === ERR_NOT_ENOUGH_RESOURCES) {
-        // Source is empty, wait or find another
+      if (source.energy === 0) {
+        delete creep.memory.miningSpot;
         creep.say("⏳ wait");
+        return;
       }
+      harvestAtSpot(creep, source, state);
     }
   } else {
-    // 投递中：优先回充 spawn/extensions/towers，全部满时建造或升级，直到能量为 0。
-    const energyTargets = state.structures.filter(isEnergyTarget);
-
-    if (energyTargets.length > 0) {
-      const closestTarget = creep.pos.findClosestByPath(energyTargets);
-      if (closestTarget) {
-        if (creep.transfer(closestTarget, RESOURCE_ENERGY) == ERR_NOT_IN_RANGE) {
-          creep.moveTo(closestTarget, { range: 1, visualizePathStyle: { stroke: "#ffffff" } });
-        }
-      }
-    } else {
-      // Priority 2: Build construction sites (helps speed up extension construction)
+    // 投递中不占矿位，回到采集态时重新认领。
+    delete creep.memory.miningSpot;
+    // 投递中：优先回充 spawn/extensions/towers，其次 storage；全部满时建造或升级，直到能量为 0。
+    if (!deliverEnergy(creep, state)) {
+      // Priority 2: 与 builder 共用同一目标：进度比例最高者，比例相同 extension → road → 其它。
       const constructionSites = state.constructionSites;
       if (constructionSites.length > 0) {
-        const closestSite = creep.pos.findClosestByPath(constructionSites);
-        if (closestSite) {
+        const targetId = pickBuildTargetId(constructionSites);
+        const target = targetId ? constructionSites.find((site) => site.id === targetId) : undefined;
+        if (target) {
           creep.say("🚧 build");
-          if (creep.build(closestSite) == ERR_NOT_IN_RANGE) {
-            creep.moveTo(closestSite, { range: 1, visualizePathStyle: { stroke: "#00ff00" } });
+          if (creep.build(target) == ERR_NOT_IN_RANGE) {
+            moveCreepTo(creep, target, { range: 1, visualizePathStyle: { stroke: "#00ff00" } });
           }
           return;
         }
       }
 
-      // Priority 3: Upgrade controller (if no construction sites)
+      // Priority 3: 仅在控制器接近降级时充能，平时待命不消耗能量。
       const controller = creep.room.controller;
-      if (controller) {
+      if (controller && controllerNeedsTopUp(controller)) {
         creep.say("⚡ upgrade");
         if (creep.upgradeController(controller) == ERR_NOT_IN_RANGE) {
-          creep.moveTo(controller, { range: 1, visualizePathStyle: { stroke: "#00ff00" } });
+          moveCreepTo(creep, controller, { range: 1, visualizePathStyle: { stroke: "#00ff00" } });
         }
       }
     }

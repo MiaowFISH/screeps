@@ -1,46 +1,83 @@
-import { chooseMiningSource } from "../room/mining.js";
-import type { RoomState } from "../room/roomState.js";
+import { blueprintRoadKeys } from "../room/blueprints.js";
+import { pickBuildTargetId } from "../room/build.js";
+import { controllerNeedsTopUp } from "../room/controller.js";
+import { shouldWaitForEnergy } from "../room/energy.js";
+import { chooseMiningSource, harvestAtSpot } from "../room/mining.js";
+import { collectBlockingStructureKeys, collectCountedMemories, findBlockingStructures, type RoomState } from "../room/roomState.js";
+import { pickStandSpot } from "../room/standing.js";
+import { CreepRole } from "../types.js";
+import { collectBlockingConstructionSiteKeys, findBuiltRoadKeys, findStaticBlockerKeys, moveCreepTo } from "../utils/path.js";
 import { isWorking, withdrawEnergy } from "./energy.js";
 
-/** 选出进度最高的建造点；没有建造点返回 undefined。 */
-function pickConstructionSite(sites: readonly ConstructionSite[]): ConstructionSite | undefined {
-  let best: ConstructionSite | undefined;
-  for (const site of sites) {
-    if (!best || site.progress > best.progress) best = site;
+/** 建造/等待站位共用的本 tick 障碍、road 与占用快照。 */
+function collectStandingContext(creep: Creep, state: RoomState) {
+  const blocked = new Set<string>();
+  for (const key of collectBlockingStructureKeys(findBlockingStructures(state.room))) blocked.add(key);
+  for (const key of collectBlockingConstructionSiteKeys(state.constructionSites ?? [])) blocked.add(key);
+  for (const key of findStaticBlockerKeys(state.room)) blocked.add(key);
+
+  const occupied = new Set<string>();
+  for (const other of state.creeps) {
+    if (other.id !== creep.id) occupied.add(`${other.pos.x},${other.pos.y}`);
   }
-  return best;
+  for (const hostile of state.hostiles ?? []) occupied.add(`${hostile.pos.x},${hostile.pos.y}`);
+
+  return {
+    blocked,
+    roadKeys: findBuiltRoadKeys(state.room),
+    plannedRoadKeys: blueprintRoadKeys(state.room.name),
+    occupied,
+  };
+}
+
+/** 建造时先走到工地 8 邻域的非 road 站位，到位后再 build。 */
+function buildAtStand(creep: Creep, target: ConstructionSite, state: RoomState): void {
+  const context = collectStandingContext(creep, state);
+  const spot = pickStandSpot({
+    target: target.pos,
+    terrain: state.room.getTerrain(),
+    ...context,
+    creepPos: creep.pos,
+    mode: "build",
+    constructionSites: state.constructionSites,
+  });
+
+  if (!spot) {
+    // 工地周围没有可站格时退回引擎 range:1，避免完全不工作。
+    if (creep.pos.getRangeTo(target) <= 1) {
+      creep.build(target);
+    } else {
+      moveCreepTo(creep, target, { range: 1, visualizePathStyle: { stroke: "#ffffff" } });
+    }
+    return;
+  }
+
+  const atSpot = creep.pos.x === spot.x && creep.pos.y === spot.y;
+  if (!atSpot && context.occupied.has(`${spot.x},${spot.y}`)) return; // 下一 tick 重新选，不硬挤。
+  if (!atSpot) {
+    moveCreepTo(creep, new RoomPosition(spot.x, spot.y, creep.room.name), { range: 0, visualizePathStyle: { stroke: "#ffffff" } });
+    return;
+  }
+
+  if (creep.build(target) == ERR_NOT_IN_RANGE) {
+    moveCreepTo(creep, target, { range: 1, visualizePathStyle: { stroke: "#ffffff" } });
+  }
 }
 
 /** 建造优先，没有工地时升级 controller；直到能量耗尽。 */
 function buildOrUpgrade(creep: Creep, state: RoomState): void {
-  let target: ConstructionSite | null = null;
-
-  // Try to continue building the assigned construction site
-  if (creep.memory.targetConstructionSite) {
-    target = Game.getObjectById(creep.memory.targetConstructionSite as Id<ConstructionSite>);
-    // If target no longer exists, clear it
-    if (!target) {
-      creep.memory.targetConstructionSite = undefined;
-    }
-  }
-
-  if (!target) {
-    target = pickConstructionSite(state.constructionSites) ?? null;
-    if (target) {
-      creep.memory.targetConstructionSite = target.id;
-    }
-  }
+  const targetId = pickBuildTargetId(state.constructionSites);
+  const target = targetId ? state.constructionSites.find((site) => site.id === targetId) : undefined;
 
   if (target) {
-    if (creep.build(target) == ERR_NOT_IN_RANGE) {
-      creep.moveTo(target, { range: 1, visualizePathStyle: { stroke: "#ffffff" } });
-    }
-  } else {
-    // No construction sites, help upgrade controller instead
-    const controller = creep.room.controller;
-    if (controller && creep.upgradeController(controller) == ERR_NOT_IN_RANGE) {
-      creep.moveTo(controller, { range: 1, visualizePathStyle: { stroke: "#ffffff" } });
-    }
+    buildAtStand(creep, target, state);
+    return;
+  }
+
+  const controller = creep.room.controller;
+  if (!controller || !controllerNeedsTopUp(controller)) return;
+  if (creep.upgradeController(controller) == ERR_NOT_IN_RANGE) {
+    moveCreepTo(creep, controller, { range: 1, visualizePathStyle: { stroke: "#ffffff" } });
   }
 }
 
@@ -52,7 +89,6 @@ function buildOrUpgrade(creep: Creep, state: RoomState): void {
 export const run = (creep: Creep, state: RoomState): void => {
   const building = isWorking(creep.memory.building === true, creep.store[RESOURCE_ENERGY], creep.store.getFreeCapacity());
   if (creep.memory.building && !building) {
-    creep.memory.targetConstructionSite = undefined;
     creep.say("🔄 harvest");
   }
   if (!creep.memory.building && building) {
@@ -61,19 +97,58 @@ export const run = (creep: Creep, state: RoomState): void => {
   creep.memory.building = building;
 
   if (building) {
+    delete creep.memory.miningSpot;
+    delete creep.memory.energyWaitTicks;
     buildOrUpgrade(creep, state);
     return;
   }
 
   if (withdrawEnergy(creep, state)) {
     // 从 extension 取到的能量直接用于建造，不再回 source。
+    delete creep.memory.miningSpot;
+    delete creep.memory.energyWaitTicks;
     creep.memory.building = true;
     return;
   }
 
+  const harvesterCount = collectCountedMemories(state.creeps, state.spawningMemories).filter((memory) => memory.role === CreepRole.HARVESTER).length;
+  const waitTicks = creep.memory.energyWaitTicks ?? 0;
+  if (
+    creep.store[RESOURCE_ENERGY] === 0 &&
+    shouldWaitForEnergy({
+      harvesterCount,
+      energyCapacityAvailable: state.room.energyCapacityAvailable,
+      waitTicks,
+      freeCapacity: creep.store.getFreeCapacity(RESOURCE_ENERGY),
+    })
+  ) {
+    creep.memory.energyWaitTicks = waitTicks + 1;
+    const spawn = state.spawns?.[0];
+    if (spawn) {
+      const context = collectStandingContext(creep, state);
+      const spot = pickStandSpot({
+        target: spawn.pos,
+        terrain: state.room.getTerrain(),
+        ...context,
+        creepPos: creep.pos,
+        mode: "wait",
+        constructionSites: state.constructionSites,
+      });
+      const atSpot = spot !== undefined && creep.pos.x === spot.x && creep.pos.y === spot.y;
+      if (spot && !atSpot && !context.occupied.has(`${spot.x},${spot.y}`)) {
+        moveCreepTo(creep, new RoomPosition(spot.x, spot.y, creep.room.name), { range: 0, visualizePathStyle: { stroke: "#ffffff" } });
+      }
+    }
+    creep.say("⏳");
+    return;
+  }
+  // 超时、没有 harvester 或没有 extension：不再等待，回退到采矿。
+  delete creep.memory.energyWaitTicks;
+
   const source = chooseMiningSource(creep, state);
   if (!source) return;
   if (source.energy === 0) {
+    delete creep.memory.miningSpot;
     // 空 source 不浪费行程：身上还有能量就直接去建造/升级。
     if (creep.store[RESOURCE_ENERGY] > 0) {
       creep.memory.building = true;
@@ -81,7 +156,5 @@ export const run = (creep: Creep, state: RoomState): void => {
     }
     return;
   }
-  if (creep.harvest(source) == ERR_NOT_IN_RANGE) {
-    creep.moveTo(source, { range: 1, visualizePathStyle: { stroke: "#ffaa00" } });
-  }
+  harvestAtSpot(creep, source, state);
 };

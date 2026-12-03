@@ -9,6 +9,7 @@ import { runSpawn } from "./room/spawn.js";
 import { runTower } from "./room/tower.js";
 import { buildMemoryStats } from "./stats.js";
 import { CreepRole } from "./types.js";
+import { getMovementStats } from "./utils/path.js";
 
 type RoleRunner = (creep: Creep, state: RoomState) => void;
 
@@ -60,7 +61,9 @@ function writeStats(states: RoomState[], creepCount: number): void {
   }));
 
   // used 放在最后取，包含本 tick 全部逻辑的开销。
-  Memory.stats = buildMemoryStats(Game.time, { used: Game.cpu.getUsed(), limit: Game.cpu.limit, bucket: Game.cpu.bucket }, creepCount, rooms);
+  const stats = buildMemoryStats(Game.time, { used: Game.cpu.getUsed(), limit: Game.cpu.limit, bucket: Game.cpu.bucket }, creepCount, rooms);
+  stats.movement = getMovementStats();
+  Memory.stats = stats;
 }
 
 function runTick(): void {

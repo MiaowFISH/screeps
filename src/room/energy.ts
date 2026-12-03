@@ -4,6 +4,30 @@ export const SPAWN_ENERGY_RESERVE = 300;
 /** 单次取能的最小支取量；低于它不值得跑一趟，回退采集。 */
 export const MIN_WITHDRAW_ENERGY = 50;
 
+/**
+ * builder 空手等待 harvester 投递的 tick 上限。
+ * E28S57 的 source 到 spawn 约 8-9 格，1 MOVE 身体往返约 16-18 tick；
+ * 25 tick 覆盖回程、投递和少量拥堵余量，超过后回退采矿，避免永久等待。
+ */
+export const ENERGY_WAIT_TICKS = 25;
+
+export interface EnergyWaitInput {
+  /** 本房存活 + 孵化中的 harvester 数量。 */
+  harvesterCount: number;
+  energyCapacityAvailable: number;
+  waitTicks: number;
+  freeCapacity: number;
+}
+
+/**
+ * builder 空手时是否应停在 spawn/extension 附近等待投递。
+ * 调用方保证 creep 当前能量为 0；freeCapacity 用于排除满仓。
+ * 没有 harvester、没有 extension（容量 300）、等待超时或没有空位时返回 false。
+ */
+export function shouldWaitForEnergy(input: EnergyWaitInput): boolean {
+  return input.harvesterCount > 0 && input.energyCapacityAvailable > SPAWN_ENERGY_RESERVE && input.freeCapacity > 0 && input.waitTicks < ENERGY_WAIT_TICKS;
+}
+
 /** 取能判定所需的最小结构契约：只有 extension/spawn 会命中。 */
 export interface EnergyPickup {
   structureType: StructureConstant;

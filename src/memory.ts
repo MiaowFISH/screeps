@@ -1,13 +1,20 @@
 /** 当前 Memory 结构版本；没有 version 字段的旧 Memory 视为 0。 */
-export const CURRENT_MEMORY_VERSION = 1;
+export const CURRENT_MEMORY_VERSION = 2;
 
 /**
  * 版本号 -> 从上一版升级到该版本的迁移。
- * 只搭骨架：不重命名现有字段，只补齐本轮需要的新结构。
+ * 2：删除自动拆墙遗留的 rooms[room].dismantle（该功能已整体移除）。
  */
 const migrations: Record<number, (memory: Memory) => void> = {
   1: (memory) => {
     memory.config = memory.config ?? {};
+  },
+  2: (memory) => {
+    for (const roomMemory of Object.values(memory.rooms ?? {})) {
+      // 旧版本写入的字段已从 RoomMemory 类型删除；迁移时按遗留形状清理。
+      const legacyRoom: RoomMemory & { dismantle?: unknown } = roomMemory;
+      delete legacyRoom.dismantle;
+    }
   },
 };
 

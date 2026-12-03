@@ -1,5 +1,6 @@
 import { CreepRole } from "../types.js";
 import { getBodyCost, getCreepBody } from "../utils/body.js";
+import { buildMovementMatrix, countMoveParts } from "../utils/path.js";
 import { SPAWN_ENERGY_RESERVE } from "./energy.js";
 import { collectBlockingStructureKeys, collectCountedMemories, findBlockingStructures, type RoomState } from "./roomState.js";
 
@@ -217,7 +218,7 @@ export function countSourceCapacity(room: Room, source: Source, blocked: Readonl
 }
 
 /** 仅在确实要产 harvester 时调用：每个 source 算一次 PathFinder 成本与站位容量。 */
-function buildSourceCandidates(state: RoomState, spawn: StructureSpawn, memories: readonly CreepMemory[]): SourceCandidate[] {
+function buildSourceCandidates(state: RoomState, spawn: StructureSpawn, memories: readonly CreepMemory[], moveParts: number): SourceCandidate[] {
   const assignedBySource = new Map<string, number>();
   for (const memory of memories) {
     if (memory.role !== CreepRole.HARVESTER) continue;
@@ -225,23 +226,14 @@ function buildSourceCandidates(state: RoomState, spawn: StructureSpawn, memories
     if (sourceId) assignedBySource.set(sourceId, (assignedBySource.get(sourceId) ?? 0) + 1);
   }
 
-  const blockedStructures = findBlockingStructures(state.room);
-  const blocked = collectBlockingStructureKeys(blockedStructures);
-  const matrix = new PathFinder.CostMatrix();
-  for (const structure of blockedStructures) {
-    matrix.set(structure.pos.x, structure.pos.y, 255);
-  }
-  const terrain = state.room.getTerrain();
-  for (let y = 1; y <= 48; y += 1) {
-    for (let x = 1; x <= 48; x += 1) {
-      if (terrain.get(x, y) & TERRAIN_MASK_WALL) matrix.set(x, y, 255);
-    }
-  }
+  const blocked = collectBlockingStructureKeys(findBlockingStructures(state.room));
+  // 与角色移动共用 body 耗时矩阵：低 MOVE 的 harvester 会被分配到更省时的 source（优先沿 road）。
+  const matrix = buildMovementMatrix(state.room, moveParts);
   const roomCallback = (roomName: string): CostMatrix | boolean => (roomName === state.room.name ? matrix : false);
 
   return state.sources.map((source) => {
     // source 本体可能是墙；range 1 让终点落在相邻可站的采矿位。
-    const result = PathFinder.search(spawn.pos, { pos: source.pos, range: 1 }, { plainCost: 1, swampCost: 5, roomCallback });
+    const result = PathFinder.search(spawn.pos, { pos: source.pos, range: 1 }, { plainCost: 1, swampCost: 1, roomCallback });
     return {
       id: source.id,
       cost: result.cost,
@@ -317,13 +309,14 @@ export function runSpawn(state: RoomState): void {
   clearSpawnWait(roomMemory);
   state.spawnReserve = SPAWN_ENERGY_RESERVE;
 
+  const body = getCreepBody(role, energyAvailable);
   const memory: CreepMemory = { role, room: state.room.name };
   if (role === CreepRole.HARVESTER) {
-    memory.sourceId = pickSource(buildSourceCandidates(state, spawn, memories));
+    memory.sourceId = pickSource(buildSourceCandidates(state, spawn, memories, countMoveParts(body)));
   }
 
   const name = `${role}_${state.room.name}_${Game.time}`;
-  const result = spawn.spawnCreep(getCreepBody(role, energyAvailable), name, { memory });
+  const result = spawn.spawnCreep(body, name, { memory });
   if (result === OK) {
     console.log(`[spawn] ${state.room.name}/${spawn.name} -> ${name}`);
   } else if (result !== ERR_NOT_ENOUGH_ENERGY) {

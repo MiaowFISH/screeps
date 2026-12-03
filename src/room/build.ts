@@ -1,3 +1,6 @@
+import { collectBlockingConstructionSiteKeys, collectRoadKeys, straightenPath } from "../utils/path.js";
+import { nextBlueprintAction, ROOM_BLUEPRINTS, type BlueprintSite, type RoomBlueprint } from "./blueprints.js";
+import { buildLayoutKeySet, diamondLattice, isAdjacentToKeySet, isWithinDistance, mergeCorridorPaths, nodePairs, type LayoutPath } from "./layout.js";
 import { findBlockingStructures, type RoomState } from "./roomState.js";
 
 /** 纯函数使用的坐标；与 RoomPosition 解耦，便于单测。 */
@@ -34,6 +37,18 @@ const EXTENSION_TARGETS: readonly number[] = [0, 0, 5, 10, 20, 30, 40, 50, 60];
 const TOWER_TARGETS: readonly number[] = [0, 0, 0, 1, 1, 2, 2, 3, 6];
 const STORAGE_TARGETS: readonly number[] = [0, 0, 0, 0, 1, 1, 1, 1, 1];
 
+/**
+ * spawn 周边菱形网格（参考 W22N18：road 覆盖 3.56%、71% 对角边、44 个独立环）。
+ * 基准半径 7（缩放菱形），出口只在 E/W 时拉长到 9x6（W22N18 bbox 21x14 的近似），
+ * 仅在 N/S 时拉长到 6x9；步长 3 的两族 45° 线形成交织菱形，不铺满全房。
+ * 出口内侧 6 格不铺 lattice，给防御留缓冲（W22N18 最近 road 距出口 9 格）。
+ */
+const LATTICE_STEP = 3;
+const LATTICE_CORE_RADIUS = 7;
+const LATTICE_LONG_AXIS = 9;
+const LATTICE_SHORT_AXIS = 6;
+const EXIT_BUFFER = 6;
+
 /** 各 RCL 的目标建筑数量；RCL0/1 不规划任何建筑，RCL8 封顶。 */
 export function getStructureTargets(rcl: number): StructureTargets {
   const level = Math.min(8, Math.max(0, Math.floor(rcl)));
@@ -42,6 +57,38 @@ export function getStructureTargets(rcl: number): StructureTargets {
     tower: TOWER_TARGETS[level],
     storage: STORAGE_TARGETS[level],
   };
+}
+
+/** 共享建造目标选择的最小字段；ConstructionSite 结构兼容。 */
+export interface BuildTargetSite {
+  id: string;
+  structureType: string;
+  progress: number;
+  progressTotal: number;
+}
+
+/**
+ * 房间共享建造目标：进度比例最高者；比例相同 extension → road → 其它，再按 id 升序。
+ * 所有 builder 与 harvester 的 fallback 建造都使用同一函数，避免各自选最近工地。
+ */
+export function pickBuildTargetId(sites: readonly BuildTargetSite[]): string | undefined {
+  let best: BuildTargetSite | undefined;
+  let bestRatio = -1;
+  let bestRank = 0;
+
+  for (const site of sites) {
+    const ratio = site.progressTotal > 0 ? site.progress / site.progressTotal : 0;
+    const rank = site.structureType === "extension" ? 0 : site.structureType === "road" ? 1 : 2;
+    const better = best === undefined || ratio > bestRatio || (ratio === bestRatio && (rank < bestRank || (rank === bestRank && site.id < best.id)));
+
+    if (better) {
+      best = site;
+      bestRatio = ratio;
+      bestRank = rank;
+    }
+  }
+
+  return best?.id;
 }
 
 /** 与 RoomPosition.getRangeTo 一致：切比雪夫距离。 */
@@ -156,6 +203,8 @@ export function findExtensionPositions(
   limit: number,
   forbidden: ReadonlySet<string> = EMPTY_KEYS,
   accessible?: (pos: Coord) => boolean,
+  preferAdjacentTo?: ReadonlySet<string>,
+  requireAdjacent = false,
 ): Coord[] {
   if (limit <= 0) return [];
 
@@ -172,6 +221,7 @@ export function findExtensionPositions(
 
         const key = positionKey(x, y);
         if (!terrain.plain.has(key) || occupied.has(key) || forbidden.has(key)) continue;
+        if (requireAdjacent && (!preferAdjacentTo || !isAdjacentToKeySet({ x, y }, preferAdjacentTo))) continue;
         if (accessible && !accessible({ x, y })) continue;
 
         candidates.push({ x, y, range });
@@ -184,7 +234,8 @@ export function findExtensionPositions(
   if (candidates.length < limit) collectRange(5, 5);
   if (candidates.length < limit) collectRange(6, 6);
 
-  candidates.sort((a, b) => a.range - b.range || a.y - b.y || a.x - b.x);
+  const adjacent = (candidate: Coord): number => (preferAdjacentTo && isAdjacentToKeySet(candidate, preferAdjacentTo) ? 0 : 1);
+  candidates.sort((a, b) => a.range - b.range || adjacent(a) - adjacent(b) || a.y - b.y || a.x - b.x);
   return candidates.slice(0, limit).map(({ x, y }) => ({ x, y }));
 }
 
@@ -196,6 +247,8 @@ export function findTowerPosition(
   controller: Coord,
   forbidden: ReadonlySet<string> = EMPTY_KEYS,
   accessible?: (pos: Coord) => boolean,
+  preferAdjacentTo?: ReadonlySet<string>,
+  requireAdjacent = false,
 ): Coord | undefined {
   const midX = (spawn.x + controller.x) / 2;
   const midY = (spawn.y + controller.y) / 2;
@@ -203,6 +256,7 @@ export function findTowerPosition(
   let best: Coord | undefined;
   let bestScore = Infinity;
   let bestSpawnRange = Infinity;
+  let bestAdjacent = false;
 
   for (let y = 1; y <= 48; y += 1) {
     for (let x = 1; x <= 48; x += 1) {
@@ -211,11 +265,18 @@ export function findTowerPosition(
       if (accessible && !accessible({ x, y })) continue;
 
       const score = (x - midX) ** 2 + (y - midY) ** 2;
+      if (requireAdjacent && (!preferAdjacentTo || !isAdjacentToKeySet({ x, y }, preferAdjacentTo))) continue;
       const spawnRange = rangeBetween({ x, y }, spawn);
-      if (score < bestScore || (score === bestScore && spawnRange < bestSpawnRange)) {
+      const adjacent = preferAdjacentTo !== undefined && isAdjacentToKeySet({ x, y }, preferAdjacentTo);
+      const better =
+        score < bestScore ||
+        (score === bestScore && adjacent && !bestAdjacent) ||
+        (score === bestScore && adjacent === bestAdjacent && spawnRange < bestSpawnRange);
+      if (better) {
         best = { x, y };
         bestScore = score;
         bestSpawnRange = spawnRange;
+        bestAdjacent = adjacent;
       }
     }
   }
@@ -230,9 +291,12 @@ export function findStoragePosition(
   spawn: Coord,
   forbidden: ReadonlySet<string> = EMPTY_KEYS,
   accessible?: (pos: Coord) => boolean,
+  preferAdjacentTo?: ReadonlySet<string>,
+  requireAdjacent = false,
 ): Coord | undefined {
   let best: Coord | undefined;
   let bestRange = Infinity;
+  let bestAdjacent = false;
 
   for (let y = 1; y <= 48; y += 1) {
     for (let x = 1; x <= 48; x += 1) {
@@ -241,9 +305,12 @@ export function findStoragePosition(
       if (accessible && !accessible({ x, y })) continue;
 
       const range = rangeBetween({ x, y }, spawn);
-      if (range < bestRange) {
+      if (requireAdjacent && (!preferAdjacentTo || !isAdjacentToKeySet({ x, y }, preferAdjacentTo))) continue;
+      const adjacent = preferAdjacentTo !== undefined && isAdjacentToKeySet({ x, y }, preferAdjacentTo);
+      if (range < bestRange || (range === bestRange && adjacent && !bestAdjacent)) {
         best = { x, y };
         bestRange = range;
+        bestAdjacent = adjacent;
       }
     }
   }
@@ -273,10 +340,72 @@ export function collectTerrainSnapshot(room: Room): TerrainSnapshot {
 
 const TARGET_ORDER: readonly TargetType[] = ["extension", "tower", "storage"];
 
-export type BuildTarget = TargetType | "road";
+/** 房间出口：边界上无 wall 地形的格子；horizontal 表示 W/E 出口，vertical 表示 N/S 出口。 */
+export interface ExitInfo {
+  points: Coord[];
+  horizontal: boolean;
+  vertical: boolean;
+}
 
-/** 建造优先级：extension > tower > storage > road。 */
-export const BUILD_PRIORITY: readonly BuildTarget[] = ["extension", "tower", "storage", "road"];
+export function collectExits(room: Room): ExitInfo {
+  const terrain = room.getTerrain();
+  const points: Coord[] = [];
+  let horizontal = false;
+  let vertical = false;
+
+  for (let index = 0; index <= 49; index += 1) {
+    if (!(terrain.get(index, 0) & TERRAIN_MASK_WALL)) {
+      points.push({ x: index, y: 0 });
+      vertical = true;
+    }
+    if (!(terrain.get(index, 49) & TERRAIN_MASK_WALL)) {
+      points.push({ x: index, y: 49 });
+      vertical = true;
+    }
+    if (!(terrain.get(0, index) & TERRAIN_MASK_WALL)) {
+      points.push({ x: 0, y: index });
+      horizontal = true;
+    }
+    if (!(terrain.get(49, index) & TERRAIN_MASK_WALL)) {
+      points.push({ x: 49, y: index });
+      horizontal = true;
+    }
+  }
+
+  return { points, horizontal, vertical };
+}
+
+/** 主菱形网半径：出口只在 E/W 时沿 E-W 拉长，只在 N/S 时沿 N-S 拉长。 */
+export function latticeRadii(exits: ExitInfo): { x: number; y: number } {
+  if (exits.horizontal && !exits.vertical) return { x: LATTICE_LONG_AXIS, y: LATTICE_SHORT_AXIS };
+  if (exits.vertical && !exits.horizontal) return { x: LATTICE_SHORT_AXIS, y: LATTICE_LONG_AXIS };
+  return { x: LATTICE_CORE_RADIUS, y: LATTICE_CORE_RADIUS };
+}
+
+/** 布局自检：spawn/extension/tower/storage/lab 必须与规划 road 的 Chebyshev 距离恰好为 1。 */
+export interface LayoutGap {
+  id: string;
+  structureType: string;
+  x: number;
+  y: number;
+}
+
+const COVERED_STRUCTURE_TYPES = new Set<string>(["spawn", "extension", "tower", "storage", "lab"]);
+
+export function auditLayoutCoverage(structures: ReadonlyArray<{ id: string; structureType: string; pos: Coord }>, roadKeys: ReadonlySet<string>): LayoutGap[] {
+  const gaps: LayoutGap[] = [];
+  for (const structure of structures) {
+    if (!COVERED_STRUCTURE_TYPES.has(structure.structureType)) continue;
+    if (isAdjacentToKeySet(structure.pos, roadKeys)) continue;
+    gaps.push({ id: structure.id, structureType: structure.structureType, x: structure.pos.x, y: structure.pos.y });
+  }
+  return gaps;
+}
+
+export type BuildTarget = TargetType;
+
+/** 建造优先级：extension > tower > storage（road 只由人工布局，不自动创建）。 */
+export const BUILD_PRIORITY: readonly BuildTarget[] = ["extension", "tower", "storage"];
 
 /** 意外失败（非 RCL 不足 / 非位置不可用）每个房间每种类型只记录一次。 */
 const loggedBuildFailures = new Set<string>();
@@ -290,6 +419,9 @@ const loggedBuildFailures = new Set<string>();
  * 这类数量不变但位置/身份变化的输入。
  */
 const planSignatures = new Map<string, string>();
+
+/** 最近一次布局自检的缺口签名；只在缺口变化时 log，避免每 tick 刷屏。 */
+const layoutAuditLog = new Map<string, string>();
 
 function planSignature(state: RoomState, targets: StructureTargets): string {
   const blocking = findBlockingStructures(state.room)
@@ -324,21 +456,6 @@ function countBuilt(state: RoomState, type: TargetType): number {
     if (site.structureType === structureType) count += 1;
   }
   return count;
-}
-
-/** 只统计已建成结构，用于判断高优先级目标是否「建完」（road 排队条件）。 */
-function countStructures(state: RoomState, type: TargetType): number {
-  const structureType = structureConstant(type);
-  let count = 0;
-  for (const structure of state.structures) {
-    if (structure.structureType === structureType) count += 1;
-  }
-  return count;
-}
-
-/** extension/tower/storage 都已建成后，才轮到 road。 */
-function priorityTargetsBuilt(state: RoomState, targets: StructureTargets): boolean {
-  return TARGET_ORDER.every((type) => countStructures(state, type) >= targets[type]);
 }
 
 /** 占用集合的输入：所有会阻止放工地或铺路的坐标来源。 */
@@ -385,31 +502,70 @@ function collectOccupied(state: RoomState): Set<string> {
 }
 
 /**
- * spawn → 每个 source / controller 的 PathFinder 路径。
- * roomCallback 把墙与已有 structure 设为不可走；只在确实要建东西时调用。
+ * 布局矩阵：road 1 / plain 2 / swamp 10；所有墙与阻挡结构 255。
+ * 不再自动拆墙：墙由玩家手动规划/拆除，规划路径只走可通行格。
  */
-function computePaths(state: RoomState, spawn: StructureSpawn, terrain: TerrainSnapshot): PathResult[] {
+function buildLayoutMatrix(state: RoomState, terrain: TerrainSnapshot): CostMatrix {
   const matrix = new PathFinder.CostMatrix();
+  for (let y = 0; y <= 49; y += 1) {
+    for (let x = 0; x <= 49; x += 1) {
+      const key = positionKey(x, y);
+      if (x === 0 || x === 49 || y === 0 || y === 49 || terrain.wall.has(key)) matrix.set(x, y, 255);
+      else if (terrain.swamp.has(key)) matrix.set(x, y, 10);
+      else matrix.set(x, y, 2);
+    }
+  }
+
+  // 已建成 road 降为 1；可走类型工地（road 等）按所在地形计费，不可走类型工地 255。
+  for (const key of collectRoadKeys(state.room.find(FIND_STRUCTURES))) {
+    const [x, y] = key.split(",").map(Number);
+    matrix.set(x, y, 1);
+  }
+
   for (const structure of findBlockingStructures(state.room)) {
     matrix.set(structure.pos.x, structure.pos.y, 255);
   }
-  for (let y = 1; y <= 48; y += 1) {
-    for (let x = 1; x <= 48; x += 1) {
-      if (terrain.wall.has(positionKey(x, y))) matrix.set(x, y, 255);
-    }
+
+  // 工地按建成后的结构判断：可走结构（road/container/rampart/extractor）不阻挡，其余 255。
+  for (const key of collectBlockingConstructionSiteKeys(state.constructionSites)) {
+    const [x, y] = key.split(",").map(Number);
+    matrix.set(x, y, 255);
   }
+
+  for (const source of state.sources) matrix.set(source.pos.x, source.pos.y, 255);
+  const controller = state.room.controller;
+  if (controller) matrix.set(controller.pos.x, controller.pos.y, 255);
+  for (const mineral of state.room.find(FIND_MINERALS)) matrix.set(mineral.pos.x, mineral.pos.y, 255);
+
+  return matrix;
+}
+
+/**
+ * X 型骨架：spawn/source/controller 两两取 PathFinder 路径（range 1），
+ * 再按矩阵成本做视线拉直，减少拐弯；直线不得增加成本，也不能穿过 255。
+ */
+function computeLayoutPaths(state: RoomState, spawn: StructureSpawn, terrain: TerrainSnapshot): LayoutPath[] {
+  const matrix = buildLayoutMatrix(state, terrain);
   const roomCallback = (roomName: string): CostMatrix | boolean => (roomName === state.room.name ? matrix : false);
 
-  const paths: PathResult[] = [];
-  for (const source of state.sources) {
-    // source 本体可能是墙；range 1 让终点落在相邻可站的采矿位（如 (32,39)）。
-    const result = PathFinder.search(spawn.pos, { pos: source.pos, range: 1 }, { plainCost: 1, swampCost: 5, roomCallback });
-    paths.push({ path: result.path, cost: result.cost, incomplete: result.incomplete });
-  }
+  const nodes: RoomPosition[] = [spawn.pos, ...state.sources.map((source) => source.pos)];
   const controller = state.room.controller;
-  if (controller) {
-    const result = PathFinder.search(spawn.pos, { pos: controller.pos, range: 1 }, { plainCost: 1, swampCost: 5, roomCallback });
-    paths.push({ path: result.path, cost: result.cost, incomplete: result.incomplete });
+  if (controller) nodes.push(controller.pos);
+
+  const paths: LayoutPath[] = [];
+  for (const [from, to] of nodePairs(nodes)) {
+    // source/controller 本体可能不可站立；range 1 让终点落在相邻可站格。
+    const result = PathFinder.search(from, { pos: to, range: 1 }, { plainCost: 1, swampCost: 1, maxRooms: 1, roomCallback });
+    const points: Coord[] = [from, ...result.path];
+    const path = result.incomplete
+      ? points
+      : straightenPath(
+          points,
+          (point) => matrix.get(point.x, point.y) < 255,
+          (point) => matrix.get(point.x, point.y),
+          (x, y) => ({ x, y }),
+        );
+    paths.push({ path, cost: result.cost, incomplete: result.incomplete });
   }
   return paths;
 }
@@ -427,38 +583,13 @@ function collectRoadPositions(state: RoomState): Set<string> {
   return roads;
 }
 
-/** 路径端点：spawn、所有 source、controller 自身格不铺 road。 */
-function collectEndpoints(state: RoomState, spawn: StructureSpawn): Set<string> {
-  const endpoints = new Set<string>([positionKey(spawn.pos.x, spawn.pos.y)]);
-  for (const source of state.sources) endpoints.add(positionKey(source.pos.x, source.pos.y));
+/** 走廊端点：spawn、所有 source、controller 自身格不铺 road。 */
+function collectEndpoints(state: RoomState, spawn: StructureSpawn): Coord[] {
+  const endpoints: Coord[] = [spawn.pos];
+  for (const source of state.sources) endpoints.push(source.pos);
   const controller = state.room.controller;
-  if (controller) endpoints.add(positionKey(controller.pos.x, controller.pos.y));
+  if (controller) endpoints.push(controller.pos);
   return endpoints;
-}
-
-/**
- * 从路径格中挑第一个可建 road 的坐标：路径按 cost 降序处理（先铺最长的路），
- * 格去重，排除端点、已有 road / road 工地、占用格。
- * 只返回一个坐标，保证每 tick 最多创建一个 road 工地。
- */
-export function findRoadPosition(
-  paths: readonly PathResult[],
-  roads: ReadonlySet<string>,
-  occupied: ReadonlySet<string>,
-  endpoints: ReadonlySet<string>,
-): Coord | undefined {
-  const ordered = paths.filter((result) => !result.incomplete).sort((a, b) => b.cost - a.cost);
-  const seen = new Set<string>();
-  for (const { path } of ordered) {
-    for (const position of path) {
-      const key = positionKey(position.x, position.y);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      if (endpoints.has(key) || roads.has(key) || occupied.has(key)) continue;
-      return { x: position.x, y: position.y };
-    }
-  }
-  return undefined;
 }
 
 /**
@@ -493,15 +624,13 @@ function tryCreate(room: Room, positions: readonly Coord[], structureType: Build
   return false;
 }
 
-/** 寻路可站立性判定用的阻挡格：阻挡结构 + 非 road 工地 + source/controller/mineral。 */
+/** 寻路可站立性判定用的阻挡格：阻挡结构 + 建成后不可走的工地 + source/controller/mineral。 */
 function collectAccessBlocked(state: RoomState): Set<string> {
   const blocked = new Set<string>();
   for (const structure of findBlockingStructures(state.room)) {
     blocked.add(positionKey(structure.pos.x, structure.pos.y));
   }
-  for (const site of state.constructionSites) {
-    if (site.structureType !== STRUCTURE_ROAD) blocked.add(positionKey(site.pos.x, site.pos.y));
-  }
+  for (const key of collectBlockingConstructionSiteKeys(state.constructionSites)) blocked.add(key);
   for (const source of state.sources) blocked.add(positionKey(source.pos.x, source.pos.y));
   const controller = state.room.controller;
   if (controller) blocked.add(positionKey(controller.pos.x, controller.pos.y));
@@ -510,19 +639,58 @@ function collectAccessBlocked(state: RoomState): Set<string> {
 }
 
 /**
- * 每房每 tick 最多创建一个工地，优先级 extension → tower → storage → road。
- * road 要求高优先级目标已建成，路径取 spawn → source / controller；不规划 wall/rampart。
+ * 固定蓝图模式：每 tick 最多一个动作（清理一个旧工地，或创建一个蓝图工地）。
+ * 蓝图优先于 manualLayout，因此同一房间接入蓝图后程序化布局/手动短路都不再影响它。
+ */
+function planBlueprintConstruction(state: RoomState, blueprint: RoomBlueprint): void {
+  const terrain = collectTerrainSnapshot(state.room);
+  const built = collectOccupied(state);
+  const sites: BlueprintSite[] = state.constructionSites.map((site) => ({
+    id: site.id,
+    structureType: site.structureType,
+    x: site.pos.x,
+    y: site.pos.y,
+  }));
+  const siteCount = state.room.find(FIND_MY_CONSTRUCTION_SITES).length;
+  const action = nextBlueprintAction(blueprint, built, sites, terrain, siteCount);
+
+  if (action.kind === "remove") {
+    const site = state.constructionSites.find((candidate) => candidate.id === action.siteId);
+    if (!site) return;
+    const result = site.remove();
+    if (result !== OK) {
+      console.log(`[blueprint] ${state.room.name} remove ${action.structureType}@${action.x},${action.y} failed: ${result}`);
+    }
+    return;
+  }
+
+  if (action.kind === "build") {
+    tryCreate(state.room, [{ x: action.x, y: action.y }], action.structureType);
+  }
+}
+
+/**
+ * 每房每 tick 最多创建一个工地，优先级 extension → tower → storage。
+ * 主干是 spawn 周边 45° 菱形网格 + spawn/source/controller 两两走廊，用于决定建筑邻接位置；
+ * 程序化布局不自动创建 road；固定蓝图或玩家手动放置除外。不规划 wall/rampart。
  */
 export function planConstruction(state: RoomState): void {
   const targets = getStructureTargets(state.room.controller?.level ?? 0);
   const spawn = state.spawns[0];
   const controller = state.room.controller;
   if (!spawn) return;
+  // 固定蓝图优先：即使房间设置了 manualLayout，也按蓝图补建/清理。
+  const blueprint = ROOM_BLUEPRINTS[state.room.name];
+  if (blueprint) {
+    planBlueprintConstruction(state, blueprint);
+    return;
+  }
+  // 手动布局：完全跳过自动工地创建、旧工地清理与布局自检。
+  if (state.room.memory.manualLayout === true) return;
 
-  const roadsUnlocked = priorityTargetsBuilt(state, targets);
   const hasMissing = TARGET_ORDER.some((type) => targets[type] > countBuilt(state, type));
   const hasExtensionSite = state.constructionSites.some((site) => site.structureType === STRUCTURE_EXTENSION);
-  if (!hasMissing && !hasExtensionSite && !roadsUnlocked) return;
+  if (!hasMissing && !hasExtensionSite) return;
 
   // 上 tick 没有任何产出且输入没变：重算只会得到同样的结果，直接跳过。
   const signature = planSignature(state, targets);
@@ -530,12 +698,41 @@ export function planConstruction(state: RoomState): void {
 
   // 只在需要放新工地或检查旧工地时计算地形、路径与禁区。
   const terrain = collectTerrainSnapshot(state.room);
-  const paths = computePaths(state, spawn, terrain);
+  const paths = computeLayoutPaths(state, spawn, terrain);
+  // 主干 = 两族 45° 菱形网格；节点对走廊保证可达。出口内侧 6 格不铺网（节点访问格除外）。
+  const exits = collectExits(state.room);
+  const radii = latticeRadii(exits);
+  const accessPoints: Coord[] = [spawn.pos, ...state.sources.map((source) => source.pos)];
+  if (controller) accessPoints.push(controller.pos);
+  const spawnAccess = [spawn.pos];
+  const spawnRing: Coord[] = [];
+  for (let dy = -1; dy <= 1; dy += 1) {
+    for (let dx = -1; dx <= 1; dx += 1) {
+      if (dx === 0 && dy === 0) continue;
+      const x = spawn.pos.x + dx;
+      const y = spawn.pos.y + dy;
+      if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+      spawnRing.push({ x, y });
+    }
+  }
+  const lattice = [
+    ...diamondLattice(spawn.pos, radii.x, radii.y, LATTICE_STEP).filter(
+      (cell) => !isWithinDistance(cell, exits.points, EXIT_BUFFER) || isWithinDistance(cell, spawnAccess, 1),
+    ),
+    ...spawnRing,
+  ];
+  const skeleton = mergeCorridorPaths(paths, collectEndpoints(state, spawn), spawn.pos, lattice).filter(
+    (cell) => isWithinDistance(cell, accessPoints, 1) || !isWithinDistance(cell, exits.points, EXIT_BUFFER),
+  );
   const forbidden = collectForbidden(
     state.sources.map((source) => source.pos),
     controller?.pos,
     paths,
   );
+  // 菱形网格同样是规划中的 road：建筑不能压上去，否则 X 骨架会被建筑截断。
+  const layoutForbidden = new Set(forbidden);
+  for (const cell of skeleton) layoutForbidden.add(positionKey(cell.x, cell.y));
+  const roads = collectRoadPositions(state);
 
   const accessBlocked = collectAccessBlocked(state);
   const reachable = collectReachableTiles(terrain, accessBlocked, spawn.pos);
@@ -543,7 +740,7 @@ export function planConstruction(state: RoomState): void {
 
   // 每 tick 最多清理 1 个工地：extension 检查禁区与可达性；tower 只检查禁区；storage 不动。
   for (const site of state.constructionSites) {
-    const forbiddenSite = forbidden.has(positionKey(site.pos.x, site.pos.y));
+    const forbiddenSite = layoutForbidden.has(positionKey(site.pos.x, site.pos.y));
     if (site.structureType === STRUCTURE_EXTENSION) {
       if (forbiddenSite || !accessible(site.pos)) {
         site.remove();
@@ -556,27 +753,43 @@ export function planConstruction(state: RoomState): void {
   }
 
   const occupied = collectOccupied(state);
+  const roadAdjacent = buildLayoutKeySet(skeleton);
+  for (const key of roads) roadAdjacent.add(key);
+  // 骨架里被墙/建筑占用的格永远不会变成 road，不能用来满足“建筑距 road 恰好 1”。
+  for (const cell of skeleton) {
+    const key = positionKey(cell.x, cell.y);
+    if (!roads.has(key) && occupied.has(key)) roadAdjacent.delete(key);
+  }
+
+  // 自检：已建成建筑是否都能与规划 road（骨架或已有 road/工地）Chebyshev 相邻。
+  const gaps = auditLayoutCoverage(state.structures, roadAdjacent);
+  if (gaps.length === 0) {
+    layoutAuditLog.delete(state.room.name);
+  } else {
+    const gapSignature = gaps
+      .map((gap) => `${gap.id}@${gap.x},${gap.y}`)
+      .sort()
+      .join(",");
+    if (layoutAuditLog.get(state.room.name) !== gapSignature) {
+      layoutAuditLog.set(state.room.name, gapSignature);
+      console.log(`[layout] ${state.room.name} uncovered: ${gapSignature}`);
+    }
+  }
 
   for (const type of BUILD_PRIORITY) {
-    if (type === "road") {
-      if (!roadsUnlocked) continue;
-      const position = findRoadPosition(paths, collectRoadPositions(state), occupied, collectEndpoints(state, spawn));
-      if (position && tryCreate(state.room, [position], STRUCTURE_ROAD)) return;
-      continue;
-    }
-
     const missing = targets[type] - countBuilt(state, type);
     if (missing <= 0) continue;
 
+    // W22N18 规则：建筑必须与 road 的 Chebyshev 距离恰好为 1，且不能压在骨架格上。
     let candidates: Coord[] = [];
     if (type === "extension") {
-      candidates = findExtensionPositions(terrain, occupied, spawn.pos, missing, forbidden, accessible);
+      candidates = findExtensionPositions(terrain, occupied, spawn.pos, missing, layoutForbidden, accessible, roadAdjacent, true);
     } else if (type === "tower") {
       if (!controller) continue;
-      const position = findTowerPosition(terrain, occupied, spawn.pos, controller.pos, forbidden, accessible);
+      const position = findTowerPosition(terrain, occupied, spawn.pos, controller.pos, layoutForbidden, accessible, roadAdjacent, true);
       if (position) candidates = [position];
     } else {
-      const position = findStoragePosition(terrain, occupied, spawn.pos, forbidden, accessible);
+      const position = findStoragePosition(terrain, occupied, spawn.pos, layoutForbidden, accessible, roadAdjacent, true);
       if (position) candidates = [position];
     }
 

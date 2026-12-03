@@ -8,7 +8,7 @@ Screeps 引擎每 tick 调用一次 `loop`。代码以单文件 CommonJS 加载�
 - `RawMemory.segments`：大块临时数据，跨 shard 用 `InterShardMemory`
 - 引擎全局堆：进程重启后丢失，适合缓存，不适合存唯一真相
 
-当前 bot 使用 `Memory.creeps`（角色状态）、`Memory.version` + `Memory.config`（结构版本与房间开关）、`Memory.rooms`（每房 `spawnWaitSince`：spawn 开始攒目标身体成本的 tick；不再处理的房间会清掉该字段，空条目删除）、`Memory.stats`（每 tick 覆盖的 CPU / 经济快照）。除 `src/room/roomState.ts` 的 `blockingStructureCache`（按 room + tick 缓存 `findBlockingStructures` 结果）外，只有 `src/room/build.ts` 的 `planSignatures` 跨 tick：上一次规划没有产出（没新建、没清理工地）时记录输入签名（阻挡结构 type@x,y、己方结构与工地 id、spawn id、各 RCL 目标数），签名不变就跳过地形快照、PathFinder 与候选扫描；其余房间数据每 tick 重新采集。
+当前 bot 使用 `Memory.creeps`（角色状态）、`Memory.version` + `Memory.config`（结构版本与房间开关）、`Memory.rooms`（每房 `spawnWaitSince`：spawn 开始攒目标身体成本的 tick；`manualLayout`：true 时完全跳过自动建造规划；不再处理的房间会清掉这些字段，空条目删除）、`Memory.stats`（每 tick 覆盖的 CPU / 经济快照）。运行时缓存全部按 tick 失效：`src/room/roomState.ts` 的 `blockingStructureCache`（room + tick）、`src/utils/path.ts` 的移动成本矩阵与移动路径缓存（tick 变化即清空）、`src/room/build.ts` 的 `planSignatures`（上一次规划没有产出时记录输入签名，签名不变就跳过地形快照、PathFinder 与候选扫描）。
 
 引擎差异：官方 MMO 的 `Game.creeps` 不包含正在孵化的 creep；私有服 4.3.3 会把这些 creep 放进 `Game.creeps`（`spawning: true`）。因此 `Memory.creeps` 清理必须先收集所有 `spawn.spawning.name` 并跳过这些名字。若只按 `Game.creeps` 清理，官方引擎会在 `spawnCreep` 后第一 tick 删掉待孵化 creep 的 Memory，孵化完成后该 creep 没有 role，直接变成废人；私有服因引擎行为相反，测不出这个问题。
 
@@ -31,32 +31,48 @@ flowchart TD
 
 房间层只维护 tick 内快照，没有跨 tick 状态机；任务层、情报层和 CPU 降级尚未引入。
 
-source 分配：harvester 只在产兵时用 `PathFinder` 计算 spawn → source（goal 为 `{ pos, range: 1 }`，blocking structure 与地形墙设 255）成本与 8 邻域可采矿站位容量，然后分两阶段选择：先保证每个 `!incomplete && capacity > 0` 的 source 至少 1 人（取 cost 最小者），再在未满 source（`assigned < capacity`）中最小化 `cost * (assigned + 1)`；全满时回退 assigned 最少者，全部 incomplete 时回退全局 assigned 最少者且每房每次只 log 一次。选定后固定 `sourceId`；builder/upgrader 不固定 source，按 `crowd / capacity` 动态选最不拥挤且未满的 source（crowd = 绑定该 source 的 harvester 数 + 该 source 8 邻域内其余己方 creep 数，含孵化中 memory，同一 creep 不重复计），并列取距 creep 最近者，全满回退 crowd 最少者；需要能量时先从有存量的 extension withdraw，tower 不作取能目标，spawn 默认也不作取能目标。`RoomState.sources` 已按 `spawn.pos.getRangeTo(source)` 升序排序，无 spawn 时保持原序。
+source 分配：harvester 只在产兵时用 `PathFinder` 计算 spawn → source（goal 为 `{ pos, range: 1 }`）成本与 8 邻域可采矿站位容量，然后分两阶段选择：先保证每个 `!incomplete && capacity > 0` 的 source 至少 1 人（取 cost 最小者），再在未满 source（`assigned < capacity`）中最小化 `cost * (assigned + 1)`；全满时回退 assigned 最少者，全部 incomplete 时回退全局 assigned 最少者且每房每次只 log 一次。成本矩阵与 role 移动共用 body 耗时模型：按该 harvester 的 MOVE 数 m 计算 `max(2m, 疲劳)`（road 1 / plain 2 / swamp 10），已建成 road 降为 `2m`；低 MOVE 的 creep 在沼泽更慢，因而更倾向沿 road 的 source。选定后固定 `sourceId`；builder/upgrader 不固定 source，按 `crowd / capacity` 动态选最不拥挤且未满的 source（crowd = 绑定该 source 的 harvester 数 + 该 source 8 邻域内其余己方 creep 数，含孵化中 memory，同一 creep 不重复计），并列取距 creep 最近者，全满回退 crowd 最少者；需要能量时先从有存量的 extension withdraw，tower 不作取能目标，spawn 默认也不作取能目标。`RoomState.sources` 已按 `spawn.pos.getRangeTo(source)` 升序排序，无 spawn 时保持原序。
+矿位认领：`src/room/mining.ts` 的 `miningSpots(source, terrain, blocked)` 枚举 source 8 邻域内非墙、非阻挡结构、非不可走工地的格，按沼泽后置再按 y/x 排序；`pickMiningSpot` 在排除其他 creep 当前位置与已认领矿位后选最近格，距离相同按 y/x。`harvestAtSpot` 统一处理 harvester/builder/upgrader 的采集：已在 source 旁直接采，否则复用本 creep 的有效矿位或新认领一个，再以 `range: 0` 走过去；没有空位时 `say("⏳")` 等待而不是挤人。矿位写入 `CreepMemory.miningSpot = {x, y, sourceId}`，仅当 `sourceId` 仍匹配且 creep 不处于投递/建造/升级模式时有效，其他 creep 据此避让，死亡或换 source 后自然失效。
 
-建造禁区：每个 source 与 controller 的 8 邻域，加上 spawn → source / controller 的 `PathFinder` 路径格；`roomCallback` 把地形墙、己方/中立/敌方 constructedWall 以及其他 blocking structure 设为 255，goal 为 `{ pos, range: 1 }`，`PathResult.incomplete` 的路径不参与铺路、也不进禁区。extension 候选避开禁区，2-3 格内不足时扩到 4 格；候选与 tower/storage 选址都要求至少一个可站立的相邻格（非墙、非占用），避免把工地放进围死的口袋。已存在且落在禁区内或四周无可站立邻格的 extension 工地每 tick 最多清理 1 个，tower/storage 工地不清理。
+X 型骨架：以 spawn、所有 source、controller 为节点，两两计算 `PathFinder` 路径（goal `{ pos, range: 1 }`），再按矩阵成本做最少转向视线拉直（先对角后直线的 8 邻接通路；总成本不高于原路径段，等成本选转向更少者）。布局矩阵：地形 road 1 / plain 2 / swamp 10，已建成 road 为 1；所有 constructedWall 与其它 blocking structure 一样为 255——不再自动拆墙，墙由玩家手动拆除。除节点对路径外，再叠加 spawn 周边两族 45° 菱形网格（参考 W22N18：road 覆盖 3.56%、71% 对角边、44 个独立环）：出口只在 E/W 时半径 9×6，只在 N/S 时 6×9，否则 7×7，步长 3；出口内侧 6 格不铺网（spawn 自身相邻格除外），主菱形网沿出口主轴拉长但不接出口，给防御留缓冲。网格属于建造禁区，extension/tower/storage 必须与骨架或已有 road 的 Chebyshev 距离恰好为 1 才允许落位，绝不压 road；网格/走廊交叉格天然去重为单格路口。骨架按「离 spawn 的 Chebyshev 距离升序、再 y/x」排序，去重并排除 spawn/source/controller 自身格；road 不再由程序化布局自动创建（固定蓝图与玩家手动放置除外），骨架只用于判断建筑是否与规划 road 的 Chebyshev 距离恰好为 1；`Memory.rooms[room].manualLayout=true` 时 `planConstruction` 完全跳过，不建工地、不清理工地、不做布局自检。source/controller 的 8 邻域与完整走廊格是建造禁区（incomplete 路径不参与），因此 extension/tower/storage 不会压 road；选址在距离/评分之后优先选择与走廊 8 邻接的格，形成 road 与建筑交错的网格。每 tick 最多清理 1 个落在禁区或不可达的 extension 工地，tower 只清理禁区内的工地。规划后自检 spawn/extension/tower/storage/lab 是否都有相邻 road，缺口按房间签名只 log 一次 `[layout] ... uncovered: ...`；RCL1-3 不建 rampart/门，`collectExits` 与 6 格缓冲作为后续窄口 + 2 格门的钩子。
 
-road 规划：只铺在 spawn → source / controller 的路径格上（排除起点/终点自身格），路径按 `PathFinder` cost 降序处理（先铺最长的路，例如 upper source），跳过已有 road、road 工地和占用格；road 优先级最低，必须等 extension/tower/storage 都已建成，每 tick 最多创建 1 个。source/controller 8 邻域内的路径格允许铺 road（不阻挡移动、能加速采集/升级），不建 wall/rampart。
+固定蓝图：`src/room/blueprints.ts` 保存玩家从 room planner 导出的 `ROOM_BLUEPRINTS`（当前只有 E28S57：5 个 extension + 37 个 road + spawn (27,32) + 2 个 source (34,39)/(31,40)，顺序与 JSON 一致，containers 留空待补）。road 的执行顺序按离最近 source 的 Chebyshev 距离升序，距离相同按离 spawn 距离升序，再按 JSON 原顺序；先建 extensions 数组的前 2 个（提高能量上限），随后全部 road，最后补剩余 3 个 extension。现有已建成 road 会被跳过，因此线上第一条缺失的蓝图 road 是 (35,39)（(30,39) 已建成）。`planConstruction` 先查蓝图，命中时优先于 `manualLayout`：每 tick 最多执行一个动作，先删除蓝图外的 extension/road 旧工地，再按前 2 个 extension → 全部 road → 剩余 extension 的顺序补建；已建成结构、已有工地、墙格与占用格跳过，extension 只允许 plain，road 允许 plain/swamp，达到引擎 100 个工地上限后只清理。蓝图中的 constructedWall/spawn 是已有对象，模块不创建也不修改；不创建 wall/rampart/container。
+
+控制器维护：`CONTROLLER_TOPUP_THRESHOLD = 3000`，`ticksToDowngrade <= 3000` 时 `controllerNeedsTopUp` 为 true，upgrader 进入升级模式；安全时进入 filler 模式，采集并回填 spawn/extension/tower，其次 storage，全部满时按共享建造目标建路，无工地才待命。builder/harvester 的 fallback 升级只在需要 topup 时执行。spawn 的 upgrader 人口目标保持 `getRoleTargets` 原值（RCL2 为 1U），不因控制器安全而停止生产；已有 upgrader 不删除。
+
+builder 能量等待：builder 空手且 `withdrawEnergy` 找不到可支取能量时，先由 `shouldWaitForEnergy` 判断是否等待——本房至少有 1 个存活/孵化中的 harvester、`energyCapacityAvailable > 300`（已有 extension 可被投递）、`energyWaitTicks < ENERGY_WAIT_TICKS`（25 tick，按 E28S57 source 到 spawn 8-9 格、1 MOVE 往返约 16-18 tick 加投递余量）且自身有空位。等待时把连续 tick 数写入 `CreepMemory.energyWaitTicks`，由 `pickStandSpot(..., "wait")` 在 spawn 周围 2-4 格选一个避开 road/蓝图 road、任何工地 2 格内和其他 creep 的站位，`moveCreepTo(range: 0)` 过去并 `say("⏳")`；下一 tick 若 extension 已有能量，`withdrawEnergy` 会自然成功并清零计数。超时、没有 harvester 或没有 extension 时清零并回退采矿，避免无 harvester 房间永久不采。harvester/filler 仍按 `pickEnergyTarget` 投递：spawn/extension/tower 中最近的有空位者优先，全部满才用 storage；线上 ext 空时 spawn 已满，extension 是唯一主投递目标。
+
+建造站位：`src/room/standing.ts` 的 `pickStandSpot` 是纯函数。build 模式取工地 8 邻域内可站格，优先非 road（已建成 road 与蓝图 road 都算 road）、优先未被其他 creep 占用，再按离 builder 的 Chebyshev 距离与 y/x；wait 模式取 spawn 周围 Chebyshev 2-4 格，理想格排除 road/蓝图 road、任何工地 2 格内、其他 creep，并按离 spawn 距离与 y/x。找不到理想格时依次回退到「可站且非 road」「任意可站格」，避免卡死。builder 建造时先 `moveCreepTo(spot, range: 0)`，到位后才 `build`；若选中的格下一 tick 被占用则重新选，不硬挤。`blueprints.ts` 导出 `blueprintRoadKeys(roomName)` 供 wait 排除蓝图 road，无蓝图房间返回空集合。
+
+手动布局：不再自动拆墙、不再自动创建 road。`Memory.rooms[room].manualLayout` 为 true 时 `planConstruction` 直接返回；E28S57 已接入固定蓝图，因此蓝图分支先于该短路生效。人工墙（含 71 个 hits≈6M 的螺旋墙）在移动矩阵中与其它 blocking structure 一样是 255，是否拆除/改线由玩家决定，避免 builder 把时间耗在高血量墙上。road 工地只由玩家或蓝图放置；`collectRoadPositions` 仍把已建成 road 与手动 road 工地并入邻接判定，供 extension/tower/storage 的选址使用。
+
+统一移动：`src/utils/path.ts` 的 `moveCreepTo` 用同一 body 耗时矩阵寻路；工地按建成后的结构判断可走性（road/container/rampart/extractor 工地可走，其它工地 255），只有已建成 road 才降疲劳。目标本身是工地时，调用方仍传 `range: 1`，PathFinder 的 goal 用相邻格判定，因此 255 的目标格不会让路径 incomplete。直线段改为「先对角后正交」的 8 邻接通路（任意斜率最多 1 次转向），拉直用动态规划在总成本不增加的前提下最小化转向数。矩阵包含其它 creep：引擎同 tick 结算移动并允许对向交换位置，leader 检查的是目标格下一 tick 是否仍被占据，因此 creep 永不为 255；`fatigue > 0`（上一 tick 移动过）成本 0，`fatigue === 0` 成本 1（可能是满速 MOVE 后归零），两档都低于 plain 的最低成本 2，不会为了躲一个 creep 绕路。已建成 road 的真实耗时仍是 `tileTimeCost(m, "road")`，但移动矩阵额外减 1 点（`ROAD_TIE_BREAK_DISCOUNT`）：时间确实更短的绕路仍按总成本选，road 与 plain 真实耗时相同时优先 road，避免 PathFinder 的等成本解随其它 creep 位置变化而切过 plain。连续 3 tick 同格且零疲劳时随机尝试相邻可走格脱困，最多 3 次，覆盖对方原地工作导致交换失败的情况；脱困会排除其他 creep 当前占用的格，并优先选择能缩短到当前目标 Chebyshev 距离的格（斜向一步同时缩短两轴），没有更近格时才随机。到达目标时清理 `creep.memory.stuck`。矩阵缓存和同 tick 寻路缓存按 tick 清空；拉直后的完整路径另用模块级 `Map<creepId, {goalKey, range, path, createdTick}>` 跨 tick 复用最多 50 tick：目标/range 不变、当前格仍在路径上、剩余段没有 255、且未过期时直接 `moveByPath` 剩余段；被推挤、路径走完、目标变化或下一格被阻挡才重新寻路。`Memory.stats.movement` 记录本 tick 新算路径数、总转向数与最大转向数。`moveByPath` 返回 `ERR_NOT_FOUND` 或 PathFinder 无完整路径时退回引擎 `moveTo`（依赖其拥塞重规划）。source/controller/结构/工地等调用点显式保留 `range: 1`。
 
 ## 模块职责
 
-| 路径                    | 职责                                                                                            | 边界                                                                                        |
-| ----------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `src/main.ts`           | tick 编排：迁移、清理、状态收集、建造/产兵/role 分发、写 stats                                  | 不含采集/建造/产兵算法                                                                      |
-| `src/memory.ts`         | Memory 版本号与幂等迁移                                                                         | 迁移只补结构，不重命名字段                                                                  |
-| `src/room/roomState.ts` | 每房每 tick 一次 find 快照（含待孵化 creep memory）；分类 blocking structure 并提供每 tick 缓存 | 采集与分类，不做决策                                                                        |
-| `src/room/spawn.ts`     | 人口目标、空闲 spawn 选择、source 分配、按容量攒目标身体                                       | 每房每 tick 最多产 1 个 creep；容量 ≤300 按 2H/1B/1U，301–550 按 3H/1B/1U，>550 按 3H/2B/2U；能量不足时最多等 100 tick，无 harvester 立即产兵 |
-| `src/room/mining.ts`    | builder/upgrader 的 crowd/capacity source 选择                                                  | 只做纯选择与统计，不执行 role                                                               |
-| `src/room/energy.ts`    | builder/upgrader 的取能目标判定（extension / spawn 策略）                                       | 纯选择，只认 extension；tower 与默认 spawn 排除                                             |
-| `src/role/energy.ts`    | `withdrawEnergy` 取能与 `isWorking` 工作态判定                                                  | 只做单次 withdraw 与状态判定，不选 source                                                   |
-| `src/room/tower.ts`     | tower 攻击与维修                                                                                | 敌人优先；能量低于 300 不维修；无目标评分、safemode                                          |
-| `src/room/build.ts`     | RCL 目标建筑、选址与道路规划，每房每 tick 最多建 1 个工地                                       | 只规划 extension/tower/storage/road；目标数量按 RCL1-8 引擎上限；extension 避开采集站位、主路径与已有 road |
-| `src/room/config.ts`    | 房间开关判定                                                                                    | 缺省启用                                                                                    |
-| `src/stats.ts`          | 构造 `Memory.stats`                                                                             | 纯函数，输入全部由调用方提供                                                                |
-| `src/role/harvester.ts` | 采集与回充                                                                                      | 负责 source 分配与能量投递                                                                  |
-| `src/role/builder.ts`   | 建造，空闲时升级                                                                                | 有工地建造，无工地升级 controller                                                           |
-| `src/role/upgrader.ts`  | 升级 controller                                                                                 | 只处理 controller                                                                           |
-| `src/utils/body.ts`     | 按能量档位生成 body（300/400/550/800）与成本                                                    | 纯函数，可单测                                                                              |
-| `src/types.ts`          | `Memory` / `CreepMemory` / `MemoryStats` 等运行时契约                                           | 新增 Memory 字段先改这里                                                                    |
+| 路径                     | 职责                                                                                                            | 边界                                                                                                                                                                            |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/main.ts`            | tick 编排：迁移、清理、状态收集、建造/产兵/role 分发、写 stats                                                  | 不含采集/建造/产兵算法                                                                                                                                                          |
+| `src/memory.ts`          | Memory 版本号与幂等迁移                                                                                         | 迁移只补结构，不重命名字段                                                                                                                                                      |
+| `src/room/roomState.ts`  | 每房每 tick 一次 find 快照（含待孵化 creep memory）；分类 blocking structure 并提供每 tick 缓存                 | 采集与分类，不做决策                                                                                                                                                            |
+| `src/room/spawn.ts`      | 人口目标、空闲 spawn 选择、source 分配、按容量攒目标身体                                                        | 每房每 tick 最多产 1 个 creep；容量 ≤300 按 2H/1B/1U，301–550 按 3H/1B/1U，>550 按 3H/2B/2U；upgrader 目标保持分档值；能量不足时最多等 100 tick，无 harvester 立即产兵          |
+| `src/room/mining.ts`     | source crowd/capacity 选择、矿位枚举/认领、统一 `harvestAtSpot` 采集入口                                        | 只做纯选择与统计，不直接移动；`harvestAtSpot` 通过 `moveCreepTo` 走到认领矿位                                                                                                   |
+| `src/room/energy.ts`     | builder/upgrader 的取能判定与 builder 空手等待策略                                                              | 纯选择，只认 extension；tower 与默认 spawn 排除；等待规则不读 Game                                                                                                              |
+| `src/role/energy.ts`     | `withdrawEnergy` 取能、`isWorking` 工作态、共享 `findEnergyTarget`/`deliverEnergy` 投递                         | 只做单次 withdraw/deliver 与状态判定，不选 source；投递优先 spawn/extension/tower，其次 storage                                                                                 |
+| `src/room/tower.ts`      | tower 攻击与维修                                                                                                | 敌人优先；能量低于 300 不维修；无目标评分、safemode                                                                                                                             |
+| `src/room/build.ts`      | RCL 目标建筑、固定蓝图执行、45° 菱形 X 网格 + 节点走廊、出口缓冲、严格 road 邻接选址、每房每 tick 最多 1 个工地 | 蓝图优先于 manualLayout；蓝图只补 extension/road，程序化路径只规划 extension/tower/storage；road 默认由玩家手动创建；目标数量按 RCL1-8 引擎上限；建筑必须与 road Chebyshev 相邻 |
+| `src/room/blueprints.ts` | E28S57 固定蓝图数据与纯函数 `nextBlueprintAction`                                                               | 只处理坐标/地形/工地，不读 Game/Memory；每 tick 返回 build/remove/none 一个动作；`blueprintRoadKeys` 供站位排除                                                                 |
+| `src/room/layout.ts`     | 节点两两配对、走廊并集/去重/排序、45° 菱形网格、邻接判断                                                        | 纯函数，只处理坐标，不读 Game/Memory                                                                                                                                            |
+| `src/room/standing.ts`   | `pickStandSpot`：builder 建造/等待站位的纯函数评分                                                              | 只处理坐标/地形/占用集合；不读 Game/Memory                                                                                                                                      |
+| `src/utils/path.ts`      | 统一移动：body 耗时矩阵 + creep 占位、PathFinder、最少转向拉直、卡住脱困、按 tick 缓存                          | 不含角色决策；range 由调用方显式传入；`Memory.stats.movement` 记录转向                                                                                                          |
+| `src/room/config.ts`     | 房间开关判定                                                                                                    | 缺省启用                                                                                                                                                                        |
+| `src/stats.ts`           | 构造 `Memory.stats`                                                                                             | 纯函数，输入全部由调用方提供                                                                                                                                                    |
+| `src/room/controller.ts` | 控制器 top-up 阈值与 upgrader 模式选择                                                                          | 纯函数，只读 ticksToDowngrade，不读 Game/Memory                                                                                                                                 |
+| `src/role/harvester.ts`  | 采集与回充                                                                                                      | 负责 source 分配与能量投递；fallback 升级仅在控制器接近降级时执行                                                                                                               |
+| `src/role/builder.ts`    | 建造；无工地且控制器接近降级时升级 controller                                                                   | 有工地先选站位再建造；不拆墙；空手且可投递时等待 harvester，超时回退采矿                                                                                                        |
+| `src/role/upgrader.ts`   | 需要 topup 时升级 controller；安全时作为 filler 采集并回填 spawn/extension/tower/storage，满仓后建路            | 只处理 controller 与 filler 工作；不为了升级消耗能量；filler 用 `working`，升级用 `upgrading`，模式切换时清理另一字段                                                           |
+| `src/utils/body.ts`      | 按能量档位生成 body（300/400/550/800）与成本                                                                    | 纯函数，可单测                                                                                                                                                                  |
+| `src/types.ts`           | `Memory` / `CreepMemory` / `MemoryStats` 等运行时契约                                                           | 新增 Memory 字段先改这里                                                                                                                                                        |
 
 ## Memory 契约
 
@@ -66,7 +82,13 @@ interface Memory {
   config?: {
     rooms?: Record<string, { enabled?: boolean }>;
   };
-  rooms?: Record<string, { spawnWaitSince?: number }>;
+  rooms?: Record<
+    string,
+    {
+      spawnWaitSince?: number;
+      manualLayout?: boolean;
+    }
+  >;
   stats?: {
     time: number;
     cpu: { used: number; limit: number; bucket: number };
@@ -79,6 +101,7 @@ interface Memory {
         energyCapacityAvailable: number;
       }
     >;
+    movement?: { pathCalls: number; turns: number; maxTurns: number };
   };
 }
 
@@ -90,10 +113,11 @@ interface CreepMemory {
   upgrading?: boolean;
   targetConstructionSite?: string;
   sourceId?: string;
+  stuck?: { x: number; y: number; ticks: number; attempts: number };
 }
 ```
 
-- 没有 `version` 的旧 Memory 视为 0，由 `src/memory.ts` 幂等迁移到 `CURRENT_MEMORY_VERSION`（当前为 1）。迁移只补结构，不重命名现有字段；后续版本在 `migrations` 表里追加。
+- 没有 `version` 的旧 Memory 视为 0，由 `src/memory.ts` 幂等迁移到 `CURRENT_MEMORY_VERSION`（当前为 2）。迁移只补结构/清理废弃字段，不重命名现有字段；版本 2 会删除自动拆墙遗留的 `rooms[room].dismantle`。
 - `Memory.config.rooms[roomName].enabled` 缺省视为启用；显式 `false` 会跳过该房间的 spawn、tower 与 role，已存在的 creep 原地闲置。
 - `Memory.stats` 每 tick 覆盖写：`cpu.used` 在所有逻辑执行完后取，`creeps` 是清理后 `Memory.creeps` 的条目数（含正在孵化的 creep，因此可能与 `Game.creeps` 数量不同），`rooms` 只包含本轮处理的己方房间。
 - 角色值是 `CreepRole` 枚举的字符串：`"Harvester"`、`"Builder"`、`"Upgrader"`，与旧 Memory 兼容。
@@ -137,6 +161,9 @@ flowchart LR
 - 房间开关会同时停掉 spawn、tower 与 role，相关 creep 原地闲置
 - 迁移只有 v1 骨架；新增结构变更需要在 `migrations` 里追加版本
 - loop 顶层记录堆栈后重新抛出；某个 tick 抛错会跳过该 tick 剩余逻辑，引擎判定失败
-- 除 `blockingStructureCache`（按 room + tick）与 `planSignatures`（建造规划的输入签名）外，房间数据每 tick 重新 find，没有跨 tick 缓存；多房规模上去需要重新评估 CPU
+- 除按 room/tick 失效的缓存（`blockingStructureCache`、移动矩阵/路径缓存）与 `planSignatures` 外，房间数据每 tick 重新 find；多房规模上去需要重新评估 CPU
+- X 布局 = 节点两两走廊 + spawn 周边 45° 菱形网格（7×7；仅 E/W 出口时 9×6，仅 N/S 时 6×9；步长 3），只近似 W22N18：网格未按真实地形裁剪（wall/已占用格由 road 选择器跳过），未按功能分区（lab/terminal 等）选址；自检只 log 缺口，不自动迁移已建成建筑；门/rampart 仅保留出口检测与 6 格缓冲钩子，RCL1-3 不建防御；不再自动拆墙/铺路。E28S57 已切换为固定蓝图（5 ext + 37 road），蓝图外的旧 extension/road 工地每 tick 最多删 1 个，蓝图格按前 2 个 extension → 全部 road → 剩余 extension 的顺序每 tick 最多建 1 个；控制器低于 3000 tick 才补能，安全时 upgrader 作为 filler 采集/回填；蓝图数据是静态坐标，地形变化或玩家改布局需要手改 `src/room/blueprints.ts`
+- 自动建造依赖玩家提供相邻 road 骨架（或已有 road/工地）；若手动布局把建筑放到远离 road 的位置，自检会记录缺口，但不会自动补路
+- 卡住脱困是随机选相邻格，最多 3 次；若被完全围死（无任何可走邻格）仍会停下并等待环境变化/玩家处理
 - 引擎差异（孵化中 creep 是否出现在 `Game.creeps`）只能靠 `spawn.spawning.name` 兜底；清理顺序或白名单出错会静默废掉新 creep，私有服无法复现
 - 私有服没有市场、power、shard、portal、nuke，tower 与对抗路径无法在私有服覆盖

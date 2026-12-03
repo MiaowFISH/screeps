@@ -1,5 +1,6 @@
 import { filterEnergyPickups, getWithdrawAmount } from "../room/energy.js";
 import type { RoomState } from "../room/roomState.js";
+import { moveCreepTo } from "../utils/path.js";
 
 /**
  * 角色工作态：满仓才进入工作；一旦进入，身上有能量就继续用到 0。
@@ -9,6 +10,63 @@ import type { RoomState } from "../room/roomState.js";
  */
 export function isWorking(wasWorking: boolean, energy: number, freeCapacity: number): boolean {
   return energy > 0 && (wasWorking || freeCapacity === 0);
+}
+
+export type EnergyDeliveryTarget = StructureSpawn | StructureExtension | StructureTower | StructureStorage;
+
+export interface EnergyDeliveryLike {
+  structureType: string;
+  store: { getFreeCapacity(resource?: ResourceConstant): number | null };
+}
+
+/** 已建成且还有能量空间的可投递结构：spawn/extension/tower/storage。 */
+export function isEnergyDeliveryTarget(structure: AnyOwnedStructure): structure is EnergyDeliveryTarget {
+  return (
+    (structure.structureType === STRUCTURE_SPAWN ||
+      structure.structureType === STRUCTURE_EXTENSION ||
+      structure.structureType === STRUCTURE_TOWER ||
+      structure.structureType === STRUCTURE_STORAGE) &&
+    structure.store.getFreeCapacity(RESOURCE_ENERGY) > 0
+  );
+}
+
+/**
+ * 纯函数：先选 spawn/extension/tower 中最近的，全部满/不存在时才选 storage。
+ * range 由调用方注入，便于脱离 RoomPosition 测试。
+ */
+export function pickEnergyTarget<T extends EnergyDeliveryLike>(targets: readonly T[], range: (target: T) => number): T | undefined {
+  const primary = targets.filter((target) => target.structureType !== STRUCTURE_STORAGE && (target.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0) > 0);
+  const storage = targets.filter((target) => target.structureType === STRUCTURE_STORAGE && (target.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0) > 0);
+
+  for (const group of [primary, storage]) {
+    let best: T | undefined;
+    for (const target of group) {
+      if (best === undefined || range(target) < range(best)) best = target;
+    }
+    if (best !== undefined) return best;
+  }
+  return undefined;
+}
+
+/** 选一个能量投递目标；spawn/extension/tower 优先于 storage。 */
+export function findEnergyTarget(creep: Creep, state: RoomState): EnergyDeliveryTarget | undefined {
+  const targets = state.structures.filter(isEnergyDeliveryTarget);
+  return pickEnergyTarget(targets, (target) => creep.pos.getRangeTo(target));
+}
+
+/**
+ * 投递能量：有目标就 transfer，不在射程则移动过去。
+ * 返回 true 表示本 tick 已处理（移动或 transfer 成功）；没有目标返回 false。
+ */
+export function deliverEnergy(creep: Creep, state: RoomState): boolean {
+  const target = findEnergyTarget(creep, state);
+  if (!target) return false;
+  const result = creep.transfer(target, RESOURCE_ENERGY);
+  if (result === ERR_NOT_IN_RANGE) {
+    moveCreepTo(creep, target, { range: 1, visualizePathStyle: { stroke: "#ffffff" } });
+    return true;
+  }
+  return result === OK;
 }
 
 /**
@@ -28,7 +86,7 @@ export function withdrawEnergy(creep: Creep, state: RoomState): boolean {
 
   const result = creep.withdraw(target, RESOURCE_ENERGY, amount);
   if (result === ERR_NOT_IN_RANGE) {
-    creep.moveTo(target, { range: 1, visualizePathStyle: { stroke: "#ffffff" } });
+    moveCreepTo(creep, target, { range: 1, visualizePathStyle: { stroke: "#ffffff" } });
     return true;
   }
   // 同伴在本 tick 抢先取空时回退到采集。

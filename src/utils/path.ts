@@ -1,0 +1,635 @@
+import { findBlockingStructures, isWalkableStructureType } from "../room/roomState.js";
+
+/** 与 RoomPosition 解耦的坐标；纯函数与 RoomPosition 都满足该结构。 */
+export interface PathPoint {
+  x: number;
+  y: number;
+}
+
+export type TerrainKind = "road" | "plain" | "swamp";
+
+/**
+ * 每格、每个非 MOVE 部件的疲劳：road 1、plain 2、swamp 10。
+ * 每 tick 每个 MOVE 部件恢复 2 点疲劳，因此每格耗时 = max(1, fatigue / (2m))。
+ */
+export const TILE_FATIGUE: Readonly<Record<TerrainKind, number>> = {
+  road: 1,
+  plain: 2,
+  swamp: 10,
+};
+
+/**
+ * 其它 creep 占位成本：矩阵地形成本最低为 tileTimeCost(1, "plain") = 2，
+ * 因此两档必须小于 2，才能对所有 body 保证“直穿一个 creep 比绕一格 plain 便宜”。
+ * fatigue > 0 说明上一 tick 已移动，下一 tick 会离开/交换，成本 0；
+ * fatigue === 0 也可能只是满速 MOVE 后疲劳归零，不能当墙，成本 1。
+ */
+export const CREEP_MOVING_TILE_COST = 0;
+export const CREEP_IDLE_TILE_COST = 1;
+
+/** 纯函数：其它 creep 所在格的移动成本；永不返回 255。 */
+export function creepTileCost(fatigue: number): number {
+  return fatigue > 0 ? CREEP_MOVING_TILE_COST : CREEP_IDLE_TILE_COST;
+}
+
+/** body 中 MOVE 部件数量；同时支持 BodyPartConstant[] 与 creep.body（对象数组）；没有 MOVE 时返回 0。 */
+export function countMoveParts(body: ReadonlyArray<BodyPartConstant | { type: string }>): number {
+  let count = 0;
+  for (const part of body) {
+    const type = typeof part === "string" ? part : part.type;
+    if (type === "move") count += 1;
+  }
+  return count;
+}
+
+/**
+ * 单格耗时（tick × 2m，整数缩放以保留 PathFinder 的整数成本）。
+ * 整体缩放不改变路径总耗时的排序，但能让不同 body 的矩阵互相比较：
+ * m 越大，平原/道路越接近 1 tick，沼泽仍受 10 点疲劳拖累。
+ */
+export function tileTimeCost(moveParts: number, kind: TerrainKind): number {
+  return Math.max(2 * Math.max(0, moveParts), TILE_FATIGUE[kind]);
+}
+
+/**
+ * 移动矩阵里 road 的 1 点优惠，仅用于“真实耗时相同”时的 tie-break。
+ * 不改 `tileTimeCost`：真实 road/plain 同耗时，但 PathFinder 会优先选 road，
+ * 避免等成本解随其它 creep 位置变化而切过 plain、来回折线。
+ */
+export const ROAD_TIE_BREAK_DISCOUNT = 1;
+
+/** 移动矩阵单格成本；只有 road 应用 tie-break 优惠，真实耗时查询仍用 tileTimeCost。 */
+export function movementTileCost(moveParts: number, kind: TerrainKind): number {
+  if (kind !== "road") return tileTimeCost(moveParts, kind);
+  return Math.max(1, tileTimeCost(moveParts, "road") - ROAD_TIE_BREAK_DISCOUNT);
+}
+
+/** 路径耗时；调用方决定是否包含起点（PathFinder 的 cost 不包含起点）。 */
+export function pathCost(points: readonly PathPoint[], costAt: (point: PathPoint) => number): number {
+  let total = 0;
+  for (const point of points) total += costAt(point);
+  return total;
+}
+
+/**
+ * 8 邻接直线，优先走对角：先 45° 斜行，再用一条正交线补足剩余距离。
+ * 相比 Bresenham，这条线在任意斜率下最多 1 次转向；Bresenham 的浅斜线会逐格交替，
+ * 被拉直后反而制造大量转向（线上实测 spawn→source 出现 6-7 个转向）。
+ */
+export function linePoints(from: PathPoint, to: PathPoint): PathPoint[] {
+  const points: PathPoint[] = [{ x: from.x, y: from.y }];
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const stepX = Math.sign(dx);
+  const stepY = Math.sign(dy);
+  const diagonal = Math.min(Math.abs(dx), Math.abs(dy));
+
+  let x = from.x;
+  let y = from.y;
+  for (let step = 0; step < diagonal; step += 1) {
+    x += stepX;
+    y += stepY;
+    points.push({ x, y });
+  }
+  while (x !== to.x || y !== to.y) {
+    if (x !== to.x) x += stepX;
+    else y += stepY;
+    points.push({ x, y });
+  }
+  return points;
+}
+
+function stepDirection(from: PathPoint, to: PathPoint): { x: number; y: number } | undefined {
+  const dx = Math.sign(to.x - from.x);
+  const dy = Math.sign(to.y - from.y);
+  if (dx === 0 && dy === 0) return undefined;
+  return { x: dx, y: dy };
+}
+
+/** 路径方向变化次数；连续重复点忽略。用于断言「拉直减少转向」。 */
+export function countTurns(points: readonly PathPoint[]): number {
+  let turns = 0;
+  let previous: { x: number; y: number } | undefined;
+  for (let index = 1; index < points.length; index += 1) {
+    const direction = stepDirection(points[index - 1], points[index]);
+    if (!direction) continue;
+    if (previous && (direction.x !== previous.x || direction.y !== previous.y)) turns += 1;
+    previous = direction;
+  }
+  return turns;
+}
+
+const NO_DIRECTION = 8;
+
+/** 8 邻接方向编号 0..7，按 dy+1 / dx+1 编码；中心格 4 不会出现在一步移动中。 */
+function directionIndex(from: PathPoint, to: PathPoint): number {
+  return (Math.sign(to.y - from.y) + 1) * 3 + (Math.sign(to.x - from.x) + 1);
+}
+
+interface StraightenState {
+  cost: number;
+  turns: number;
+  previous: number;
+  previousDirection: number;
+}
+
+function isBetterState(candidate: StraightenState, current: StraightenState | undefined): boolean {
+  if (!current) return true;
+  if (candidate.cost !== current.cost) return candidate.cost < current.cost;
+  return candidate.turns < current.turns;
+}
+
+/**
+ * 视线拉直：在「总耗时不增加、不穿 255」的前提下，选择转向最少的捷径组合。
+ * 每一条捷径都是一条最多 1 次转向的 8 邻接直线；动态规划按 (格, 入方向) 保存
+ * 最小耗时，耗时相同再比转向数，因此不会为了少拐弯绕进沼泽或增加行程。
+ * 返回拐点序列；提交给移动前需要 expandWaypoints。
+ */
+export function straightenWaypoints<T extends PathPoint>(
+  points: readonly T[],
+  isWalkable: (point: PathPoint) => boolean,
+  costAt: (point: PathPoint) => number,
+): T[] {
+  if (points.length <= 2) return points.slice();
+
+  const count = points.length;
+  const best: Array<Array<StraightenState | undefined>> = Array.from({ length: count }, () => Array.from({ length: 9 }, () => undefined));
+  best[0][NO_DIRECTION] = { cost: 0, turns: 0, previous: -1, previousDirection: NO_DIRECTION };
+
+  for (let anchor = 0; anchor < count - 1; anchor += 1) {
+    for (let incoming = 0; incoming <= NO_DIRECTION; incoming += 1) {
+      const state = best[anchor][incoming];
+      if (!state) continue;
+
+      for (let candidate = anchor + 1; candidate < count; candidate += 1) {
+        const line = linePoints(points[anchor], points[candidate]);
+        let lineCost = 0;
+        let blocked = false;
+        // 起点可能是 spawn/source 等不可站立的节点，不检查也不计成本；只校验实际经过的格。
+        for (let index = 1; index < line.length; index += 1) {
+          const point = line[index];
+          if (!isWalkable(point)) {
+            blocked = true;
+            break;
+          }
+          lineCost += costAt(point);
+        }
+        if (blocked) continue;
+
+        let originalCost = 0;
+        for (let index = anchor + 1; index <= candidate; index += 1) originalCost += costAt(points[index]);
+        if (lineCost > originalCost) continue;
+
+        const firstDirection = directionIndex(line[0], line[1]);
+        const lastDirection = directionIndex(line[line.length - 2], line[line.length - 1]);
+        const joinTurns = incoming === NO_DIRECTION || incoming === firstDirection ? 0 : 1;
+        const next: StraightenState = {
+          cost: state.cost + lineCost,
+          turns: state.turns + joinTurns + countTurns(line),
+          previous: anchor,
+          previousDirection: incoming,
+        };
+        if (isBetterState(next, best[candidate][lastDirection])) best[candidate][lastDirection] = next;
+      }
+    }
+  }
+
+  let endDirection = NO_DIRECTION;
+  let endState: StraightenState | undefined;
+  for (let direction = 0; direction <= NO_DIRECTION; direction += 1) {
+    const state = best[count - 1][direction];
+    if (!state) continue;
+    if (isBetterState(state, endState)) {
+      endState = state;
+      endDirection = direction;
+    }
+  }
+  if (!endState) return points.slice();
+
+  const indices: number[] = [];
+  let index = count - 1;
+  let direction = endDirection;
+  while (index > 0) {
+    indices.push(index);
+    const state = best[index][direction];
+    if (!state) break;
+    index = state.previous;
+    direction = state.previousDirection;
+  }
+  indices.push(0);
+  indices.reverse();
+  return indices.map((pointIndex) => points[pointIndex]);
+}
+
+/**
+ * 把拐点序列展开成 8 邻接路径，供 moveByPath 使用。
+ * 直线段的中间格由 createPoint 生成；段端点复用原对象，避免不必要的分配。
+ */
+export function expandWaypoints<T extends PathPoint>(waypoints: readonly T[], createPoint: (x: number, y: number) => T): T[] {
+  if (waypoints.length <= 1) return waypoints.slice();
+
+  const expanded: T[] = [waypoints[0]];
+  for (let index = 1; index < waypoints.length; index += 1) {
+    const line = linePoints(waypoints[index - 1], waypoints[index]);
+    for (let pointIndex = 1; pointIndex < line.length; pointIndex += 1) {
+      const point = line[pointIndex];
+      expanded.push(pointIndex === line.length - 1 ? waypoints[index] : createPoint(point.x, point.y));
+    }
+  }
+  return expanded;
+}
+
+/** 拉直 + 展开为可直接移动的 8 邻接路径。 */
+export function straightenPath<T extends PathPoint>(
+  points: readonly T[],
+  isWalkable: (point: PathPoint) => boolean,
+  costAt: (point: PathPoint) => number,
+  createPoint: (x: number, y: number) => T,
+): T[] {
+  return expandWaypoints(straightenWaypoints(points, isWalkable, costAt), createPoint);
+}
+
+function pointKey(point: PathPoint): string {
+  return `${point.x},${point.y}`;
+}
+
+/** 纯函数：从路径中的当前格开始取剩余段；当前格不在路径上返回 undefined。 */
+export function pathRemainder<T extends PathPoint>(path: readonly T[], pos: PathPoint): T[] | undefined {
+  const index = path.findIndex((point) => point.x === pos.x && point.y === pos.y);
+  return index < 0 ? undefined : path.slice(index);
+}
+
+/** 纯函数：只收集已建成 road 的坐标；工地不在 FIND_STRUCTURES 里，不降疲劳。 */
+export function collectRoadKeys(structures: ReadonlyArray<{ structureType: string; pos: PathPoint }>): Set<string> {
+  const keys = new Set<string>();
+  for (const structure of structures) {
+    if (structure.structureType === "road") keys.add(pointKey(structure.pos));
+  }
+  return keys;
+}
+
+/** 纯函数：工地按建成后的结构判断；road/container/rampart/extractor 工地可走。 */
+export function isWalkableConstructionSiteType(structureType: string): boolean {
+  return isWalkableStructureType(structureType);
+}
+
+/** 纯函数：只收集建成后会阻挡的 construction site 坐标；可走结构工地不阻挡。 */
+export function collectBlockingConstructionSiteKeys(sites: ReadonlyArray<{ structureType: string; pos: PathPoint }>): Set<string> {
+  const keys = new Set<string>();
+  for (const site of sites) {
+    if (!isWalkableConstructionSiteType(site.structureType)) keys.add(pointKey(site.pos));
+  }
+  return keys;
+}
+
+const roadCache = new Map<string, { tick: number; keys: ReadonlySet<string> }>();
+
+/** 每 tick 每房只找一次已建成 road；只认 road 结构，不认 road 工地。 */
+export function findBuiltRoadKeys(room: Room): ReadonlySet<string> {
+  const cached = roadCache.get(room.name);
+  if (cached && cached.tick === Game.time) return cached.keys;
+  const keys = collectRoadKeys(room.find(FIND_STRUCTURES));
+  roadCache.set(room.name, { tick: Game.time, keys });
+  return keys;
+}
+
+const staticBlockerCache = new Map<string, { tick: number; keys: ReadonlySet<string> }>();
+
+/** source / controller / mineral 所在格不可站立，也不能被直线拉直穿过。 */
+export function findStaticBlockerKeys(room: Room): ReadonlySet<string> {
+  const cached = staticBlockerCache.get(room.name);
+  if (cached && cached.tick === Game.time) return cached.keys;
+  const keys = new Set<string>();
+  for (const source of room.find(FIND_SOURCES)) keys.add(pointKey(source.pos));
+  const controller = room.controller;
+  if (controller) keys.add(pointKey(controller.pos));
+  for (const mineral of room.find(FIND_MINERALS)) keys.add(pointKey(mineral.pos));
+  staticBlockerCache.set(room.name, { tick: Game.time, keys });
+  return keys;
+}
+
+const movementMatrixCache = new Map<string, { tick: number; matrix: CostMatrix }>();
+const movementPathCache = new Map<string, CachedPath>();
+let movementCachesTick = -1;
+
+/** 移动缓存只服务当前 tick；跨 tick 全清，避免按 creep/目标/body 无限增长。 */
+function resetMovementCachesIfNewTick(tick: number): void {
+  if (tick === movementCachesTick) return;
+  movementCachesTick = tick;
+  movementMatrixCache.clear();
+  movementPathCache.clear();
+  // 跨 tick 复用缓存不能清空，只丢弃超过复用上限的条目。
+  for (const [creepId, cached] of reusablePathCache) {
+    if (tick - cached.createdTick > PATH_REUSE_MAX_TICKS) reusablePathCache.delete(creepId);
+  }
+}
+
+/**
+ * creep 专用移动成本矩阵：
+ * - 已建成 road 在真实耗时基础上减 1（`movementTileCost`），仅作同耗时 tie-break；
+ *   plain = 2，swamp = 10（按 body 的 MOVE 数缩放到 max(2m, fatigue)）；
+ * - 所有阻挡结构（含墙，物理上仍不可穿）与 source/controller/mineral 设 255；
+ * - 工地按建成后的结构判断：road/container/rampart/extractor 工地可走，其它工地 255；
+ * - 已建成 road 降疲劳，road 工地按所在地形计费；
+ * - 传入 self 时，其它 creep 进入矩阵：按 fatigue 使用 0/1 的低成本，永不设 255。
+ *   引擎在同一 tick 结算移动，leader 只检查目标格下一 tick 是否仍被占据；
+ *   对向移动的 creep 可以交换位置，fatigue=0 也不代表下一 tick 不动，因此不能硬挡。
+ */
+export function buildMovementMatrix(room: Room, moveParts: number, self?: Creep): CostMatrix {
+  resetMovementCachesIfNewTick(Game.time);
+  const cacheKey = `${room.name}:${moveParts}:${self?.id ?? ""}`;
+  const cached = movementMatrixCache.get(cacheKey);
+  if (cached && cached.tick === Game.time) return cached.matrix;
+
+  const matrix = new PathFinder.CostMatrix();
+  const terrain = room.getTerrain();
+  const roads = findBuiltRoadKeys(room);
+  const roadCost = movementTileCost(moveParts, "road");
+  const plainCost = movementTileCost(moveParts, "plain");
+  const swampCost = movementTileCost(moveParts, "swamp");
+
+  for (let y = 0; y <= 49; y += 1) {
+    for (let x = 0; x <= 49; x += 1) {
+      const mask = terrain.get(x, y);
+      let cost: number;
+      if (mask & TERRAIN_MASK_WALL) cost = 255;
+      else if (roads.has(`${x},${y}`)) cost = roadCost;
+      else if (mask & TERRAIN_MASK_SWAMP) cost = swampCost;
+      else cost = plainCost;
+      matrix.set(x, y, cost);
+    }
+  }
+
+  for (const structure of findBlockingStructures(room)) {
+    matrix.set(structure.pos.x, structure.pos.y, 255);
+  }
+  // 工地按建成后的结构判断：road/container/rampart/extractor 可走，其余仍设 255。
+  for (const key of collectBlockingConstructionSiteKeys(room.find(FIND_CONSTRUCTION_SITES))) {
+    const [x, y] = key.split(",").map(Number);
+    matrix.set(x, y, 255);
+  }
+  for (const key of findStaticBlockerKeys(room)) {
+    const [x, y] = key.split(",").map(Number);
+    matrix.set(x, y, 255);
+  }
+
+  if (self) {
+    for (const creep of Object.values(Game.creeps)) {
+      if (creep.id === self.id || creep.room.name !== room.name) continue;
+      const cost = creepTileCost(creep.fatigue);
+      // 不覆盖 255：墙和不可站立格永远不是可绕行的。
+      if (matrix.get(creep.pos.x, creep.pos.y) < 255) matrix.set(creep.pos.x, creep.pos.y, cost);
+    }
+  }
+
+  movementMatrixCache.set(cacheKey, { tick: Game.time, matrix });
+  return matrix;
+}
+
+export interface MoveOptions {
+  /** 与引擎 moveTo 一致：距离目标多少格内视为到达；调用方仍显式传 1。 */
+  range?: number;
+  visualizePathStyle?: PolyStyle;
+}
+
+let movementStatsTick = -1;
+const movementStats: MovementStats = { pathCalls: 0, turns: 0, maxTurns: 0 };
+
+function resetMovementStatsIfNewTick(tick: number): void {
+  if (tick === movementStatsTick) return;
+  movementStatsTick = tick;
+  movementStats.pathCalls = 0;
+  movementStats.turns = 0;
+  movementStats.maxTurns = 0;
+}
+
+function recordPath(path: readonly PathPoint[] | undefined): void {
+  resetMovementStatsIfNewTick(Game.time);
+  movementStats.pathCalls += 1;
+  if (!path) return;
+  const turns = countTurns(path);
+  movementStats.turns += turns;
+  movementStats.maxTurns = Math.max(movementStats.maxTurns, turns);
+}
+
+/** 本 tick 的路径转向统计；由 main 写入 Memory.stats，跨 tick 取不到时返回零值。 */
+export function getMovementStats(): MovementStats {
+  if (movementStatsTick !== Game.time) return { pathCalls: 0, turns: 0, maxTurns: 0 };
+  return { pathCalls: movementStats.pathCalls, turns: movementStats.turns, maxTurns: movementStats.maxTurns };
+}
+
+/** 连续多少 tick 原地不动且无疲劳，才尝试脱困。 */
+export const STUCK_TICKS = 3;
+const MAX_ESCAPE_ATTEMPTS = 3;
+
+/** 明确方向号，避免测试环境缺少 Screeps 全局常量。 */
+const ESCAPE_DIRECTIONS: ReadonlyArray<{ direction: DirectionConstant; dx: number; dy: number }> = [
+  { direction: 1 as DirectionConstant, dx: 0, dy: -1 },
+  { direction: 2 as DirectionConstant, dx: 1, dy: -1 },
+  { direction: 3 as DirectionConstant, dx: 1, dy: 0 },
+  { direction: 4 as DirectionConstant, dx: 1, dy: 1 },
+  { direction: 5 as DirectionConstant, dx: 0, dy: 1 },
+  { direction: 6 as DirectionConstant, dx: -1, dy: 1 },
+  { direction: 7 as DirectionConstant, dx: -1, dy: 0 },
+  { direction: 8 as DirectionConstant, dx: -1, dy: -1 },
+];
+
+/** 纯函数：记录“同格 + 零疲劳”的连续 tick 数；移动或疲劳恢复时清零。 */
+export function updateStuckMemory(previous: StuckMemory | undefined, pos: PathPoint, fatigue: number): StuckMemory {
+  const sameSpot = fatigue === 0 && previous !== undefined && previous.x === pos.x && previous.y === pos.y;
+  return {
+    x: pos.x,
+    y: pos.y,
+    ticks: sameSpot ? previous.ticks + 1 : 0,
+    attempts: sameSpot ? previous.attempts : 0,
+  };
+}
+
+/** 纯函数：在 8 邻接可走格中选脱困方向；有 goal 时优先走能缩短 Chebyshev 距离的格。 */
+export function pickEscapeDirection(
+  pos: PathPoint,
+  isWalkable: (point: PathPoint) => boolean,
+  goal?: PathPoint,
+  random: () => number = Math.random,
+): DirectionConstant | undefined {
+  const walkable = ESCAPE_DIRECTIONS.map(({ direction, dx, dy }) => ({ direction, point: { x: pos.x + dx, y: pos.y + dy } })).filter(({ point }) =>
+    isWalkable(point),
+  );
+  if (walkable.length === 0) return undefined;
+
+  let choices = walkable;
+  if (goal) {
+    const currentDistance = Math.max(Math.abs(pos.x - goal.x), Math.abs(pos.y - goal.y));
+    let bestDistance = currentDistance;
+    let bestManhattan = Infinity;
+    const closer: typeof walkable = [];
+    for (const candidate of walkable) {
+      const distance = Math.max(Math.abs(candidate.point.x - goal.x), Math.abs(candidate.point.y - goal.y));
+      if (distance >= currentDistance) continue;
+      const manhattan = Math.abs(candidate.point.x - goal.x) + Math.abs(candidate.point.y - goal.y);
+      if (distance < bestDistance || (distance === bestDistance && manhattan < bestManhattan)) {
+        bestDistance = distance;
+        bestManhattan = manhattan;
+        closer.length = 0;
+        closer.push(candidate);
+      } else if (distance === bestDistance && manhattan === bestManhattan) {
+        closer.push(candidate);
+      }
+    }
+    if (closer.length > 0) choices = closer;
+  }
+
+  const index = Math.min(choices.length - 1, Math.floor(random() * choices.length));
+  return choices[index].direction;
+}
+
+interface CachedPath {
+  tick: number;
+  /** undefined 表示本 tick 已确认无完整路径。 */
+  path: RoomPosition[] | undefined;
+}
+
+/** 拉直路径的跨 tick 复用上限；超过后强制重新寻路。 */
+export const PATH_REUSE_MAX_TICKS = 50;
+
+interface ReusablePath {
+  goalKey: string;
+  range: number;
+  path: RoomPosition[];
+  createdTick: number;
+}
+
+const reusablePathCache = new Map<string, ReusablePath>();
+
+function findReusableMovementPath(creep: Creep, goalKey: string, range: number): RoomPosition[] | undefined {
+  const cached = reusablePathCache.get(creep.id);
+  if (!cached) return undefined;
+  if (cached.goalKey !== goalKey || cached.range !== range || Game.time - cached.createdTick > PATH_REUSE_MAX_TICKS) {
+    reusablePathCache.delete(creep.id);
+    return undefined;
+  }
+
+  const remainder = pathRemainder(cached.path, creep.pos);
+  if (!remainder || remainder.length <= 1) {
+    reusablePathCache.delete(creep.id);
+    return undefined;
+  }
+
+  // 只检查实际经过的格；当前格不检查，目标格可能是 range 1 的工地/结构。
+  const matrix = buildMovementMatrix(creep.room, countMoveParts(creep.body), creep);
+  for (let index = 1; index < remainder.length; index += 1) {
+    if (matrix.get(remainder[index].x, remainder[index].y) >= 255) {
+      reusablePathCache.delete(creep.id);
+      return undefined;
+    }
+  }
+  return remainder;
+}
+
+function findMovementPath(creep: Creep, goal: RoomPosition, range: number): RoomPosition[] | undefined {
+  const moveParts = countMoveParts(creep.body);
+  const key = `${creep.room.name}|${creep.id}|${moveParts}|${creep.pos.x},${creep.pos.y}|${goal.x},${goal.y}|${range}`;
+  const cached = movementPathCache.get(key);
+  if (cached && cached.tick === Game.time) return cached.path;
+
+  const matrix = buildMovementMatrix(creep.room, moveParts, creep);
+  // 矩阵对 road 有 1 点 tie-break 优惠；拉直仍按真实耗时比较，避免优惠让实际更慢的捷径胜出。
+  const roads = findBuiltRoadKeys(creep.room);
+  const roadDiscount = tileTimeCost(moveParts, "road") - movementTileCost(moveParts, "road");
+  const actualCostAt = (point: PathPoint): number => {
+    const cost = matrix.get(point.x, point.y);
+    return roadDiscount > 0 && roads.has(`${point.x},${point.y}`) ? cost + roadDiscount : cost;
+  };
+  // 目标可能是 255 的工地格：range 1 让 PathFinder 停在相邻格，目标格本身不参与路径。
+  const result = PathFinder.search(
+    creep.pos,
+    { pos: goal, range },
+    { plainCost: 1, swampCost: 1, maxRooms: 1, roomCallback: (roomName) => (roomName === creep.room.name ? matrix : false) },
+  );
+  const path =
+    result.incomplete || result.path.length === 0
+      ? undefined
+      : straightenPath(
+          [creep.pos, ...result.path],
+          (point) => matrix.get(point.x, point.y) < 255,
+          actualCostAt,
+          (x, y) => new RoomPosition(x, y, creep.room.name),
+        );
+
+  recordPath(path);
+  movementPathCache.set(key, { tick: Game.time, path });
+  return path;
+}
+
+function isRoomPosition(target: RoomObject | RoomPosition): target is RoomPosition {
+  return "pos" in target === false;
+}
+
+/**
+ * 连续 STUCK_TICKS 原地且零疲劳时，优先朝目标方向随机走向一个相邻可走格。
+ * 最多连续尝试 MAX_ESCAPE_ATTEMPTS 次；之后清掉标记，下一轮重新计数，
+ * 不会在同一 tick 内反复重算同一条路径。
+ */
+function tryEscape(creep: Creep, stuck: StuckMemory, goal: RoomPosition): ScreepsReturnCode | undefined {
+  if (stuck.ticks < STUCK_TICKS) return undefined;
+  const matrix = buildMovementMatrix(creep.room, countMoveParts(creep.body), creep);
+  const occupied = new Set<string>();
+  for (const other of Object.values(Game.creeps)) {
+    if (other.id !== creep.id && other.room.name === creep.room.name) occupied.add(`${other.pos.x},${other.pos.y}`);
+  }
+  const direction = pickEscapeDirection(creep.pos, (point) => matrix.get(point.x, point.y) < 255 && !occupied.has(`${point.x},${point.y}`), goal);
+  if (direction === undefined) {
+    stuck.attempts += 1;
+    if (stuck.attempts >= MAX_ESCAPE_ATTEMPTS) delete creep.memory.stuck;
+    return undefined;
+  }
+
+  const result = creep.move(direction);
+  if (result !== OK && result !== ERR_TIRED && result !== ERR_BUSY) {
+    stuck.attempts += 1;
+    if (stuck.attempts >= MAX_ESCAPE_ATTEMPTS) delete creep.memory.stuck;
+    return undefined;
+  }
+  stuck.ticks = 0;
+  stuck.attempts += 1;
+  if (stuck.attempts >= MAX_ESCAPE_ATTEMPTS) delete creep.memory.stuck;
+  return result;
+}
+
+/**
+ * 统一移动入口：PathFinder（body 耗时矩阵 + creep 占位）→ 视线拉直 → moveByPath。
+ * 保留调用方显式 range（source/controller/结构/工地一律 1），不使用常驻路径缓存。
+ */
+export function moveCreepTo(creep: Creep, target: RoomObject | RoomPosition, options: MoveOptions = {}): ScreepsReturnCode {
+  const range = options.range ?? 0;
+  const goal = isRoomPosition(target) ? target : target.pos;
+
+  if (creep.pos.getRangeTo(goal) <= range) {
+    delete creep.memory.stuck;
+    reusablePathCache.delete(creep.id);
+    return OK;
+  }
+
+  const stuck = updateStuckMemory(creep.memory.stuck, creep.pos, creep.fatigue);
+  creep.memory.stuck = stuck;
+  const escape = tryEscape(creep, stuck, goal);
+  if (escape !== undefined) return escape;
+
+  const goalKey = `${creep.room.name}:${goal.x},${goal.y}`;
+  let path = findReusableMovementPath(creep, goalKey, range);
+  if (!path) {
+    path = findMovementPath(creep, goal, range);
+    if (path) reusablePathCache.set(creep.id, { goalKey, range, path, createdTick: Game.time });
+  }
+
+  if (path && path.length > 1) {
+    if (options.visualizePathStyle) creep.room.visual.poly(path, options.visualizePathStyle);
+    const result = creep.moveByPath(path);
+    if (result !== ERR_NOT_FOUND) return result;
+    // 引擎拒绝旧路径时下一 tick 重新寻路，先丢掉缓存。
+    reusablePathCache.delete(creep.id);
+  }
+
+  // PathFinder 无完整路径或 moveByPath 拒绝路径时退回引擎 moveTo；后者自带拥塞重规划。
+  return creep.moveTo(goal, { range, visualizePathStyle: options.visualizePathStyle });
+}

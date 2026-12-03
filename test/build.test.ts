@@ -3,17 +3,20 @@ import { describe, expect, it } from "vitest";
 import {
   type TerrainSnapshot,
   BUILD_PRIORITY,
+  auditLayoutCoverage,
+  collectExits,
   collectForbidden,
   collectOccupiedKeys,
   findExtensionPositions,
-  findRoadPosition,
   findStoragePosition,
   collectReachableTiles,
   findTowerPosition,
   getStructureTargets,
   hasReachableNeighbor,
+  latticeRadii,
   shouldRemoveExtensionSite,
 } from "../src/room/build";
+import { buildLayoutKeySet, diamondLattice, isAdjacentToKeySet } from "../src/room/layout";
 
 function terrainWith(plain: string[], swamp: string[] = [], wall: string[] = []): TerrainSnapshot {
   return { plain: new Set(plain), swamp: new Set(swamp), wall: new Set(wall) };
@@ -29,6 +32,14 @@ function openTerrain(x0: number, x1: number, y0: number, y1: number): TerrainSna
 
 function key(x: number, y: number): { pos: { x: number; y: number } } {
   return { pos: { x, y } };
+}
+
+/** 只有 W/E 出口的假地形：上下整面墙，左侧 y8-22、右侧 y26-30 开口。 */
+function westEastExitTerrain(x: number, y: number): number {
+  if (y === 0 || y === 49) return 1;
+  if (x === 0) return y >= 8 && y <= 22 ? 0 : 1;
+  if (x === 49) return y >= 26 && y <= 30 ? 0 : 1;
+  return 0;
 }
 
 describe("getStructureTargets", () => {
@@ -148,6 +159,19 @@ describe("findExtensionPositions", () => {
     expect(findExtensionPositions(terrain, new Set(), spawn, 2, new Set(), (pos) => pos.y === 26)).toEqual([{ x: 27, y: 26 }]);
   });
 
+  it("prefers road-adjacent tiles at the same range", () => {
+    const terrain = terrainWith(["25,23", "27,25"]);
+
+    expect(findExtensionPositions(terrain, new Set(), spawn, 2)).toEqual([
+      { x: 25, y: 23 },
+      { x: 27, y: 25 },
+    ]);
+    expect(findExtensionPositions(terrain, new Set(), spawn, 2, new Set(), undefined, new Set(["26,25"]))).toEqual([
+      { x: 27, y: 25 },
+      { x: 25, y: 23 },
+    ]);
+  });
+
   it("returns an empty list for a non-positive limit", () => {
     expect(findExtensionPositions(terrainWith(["25,23"]), new Set(), spawn, 0)).toEqual([]);
   });
@@ -227,79 +251,8 @@ describe("shouldRemoveExtensionSite", () => {
 });
 
 describe("BUILD_PRIORITY", () => {
-  it("puts roads after capacity and defense targets", () => {
-    expect(BUILD_PRIORITY).toEqual(["extension", "tower", "storage", "road"]);
-  });
-});
-
-describe("findRoadPosition", () => {
-  it("processes the highest-cost path first and returns only one coordinate", () => {
-    const paths = [
-      { path: [{ x: 10, y: 10 }], cost: 2, incomplete: false },
-      { path: [{ x: 20, y: 20 }], cost: 41, incomplete: false },
-    ];
-
-    expect(findRoadPosition(paths, new Set(), new Set(), new Set())).toEqual({ x: 20, y: 20 });
-  });
-
-  it("dedupes overlapping path cells", () => {
-    const paths = [
-      { path: [{ x: 11, y: 10 }], cost: 41, incomplete: false },
-      {
-        path: [
-          { x: 11, y: 10 },
-          { x: 12, y: 10 },
-        ],
-        cost: 2,
-        incomplete: false,
-      },
-    ];
-
-    expect(findRoadPosition(paths, new Set(["11,10"]), new Set(), new Set())).toEqual({ x: 12, y: 10 });
-  });
-
-  it("skips endpoints, existing roads and occupied tiles", () => {
-    const paths = [
-      {
-        path: [
-          { x: 10, y: 10 },
-          { x: 11, y: 10 },
-          { x: 12, y: 10 },
-          { x: 13, y: 10 },
-        ],
-        cost: 10,
-        incomplete: false,
-      },
-    ];
-
-    expect(findRoadPosition(paths, new Set(["11,10"]), new Set(["12,10"]), new Set(["10,10"]))).toEqual({ x: 13, y: 10 });
-  });
-
-  it("returns undefined when no path cell is buildable", () => {
-    expect(findRoadPosition([{ path: [{ x: 10, y: 10 }], cost: 1, incomplete: false }], new Set(["10,10"]), new Set(), new Set())).toBeUndefined();
-  });
-
-  it("never paves an incomplete path", () => {
-    const paths = [
-      { path: [{ x: 28, y: 40 }], cost: 56, incomplete: true },
-      { path: [{ x: 40, y: 32 }], cost: 20, incomplete: false },
-    ];
-
-    expect(findRoadPosition(paths, new Set(), new Set(), new Set())).toEqual({ x: 40, y: 32 });
-  });
-
-  it("returns undefined when every path is incomplete", () => {
-    expect(
-      findRoadPosition(
-        [
-          { path: [{ x: 28, y: 40 }], cost: 56, incomplete: true },
-          { path: [{ x: 32, y: 39 }], cost: 50, incomplete: true },
-        ],
-        new Set(),
-        new Set(),
-        new Set(),
-      ),
-    ).toBeUndefined();
+  it("only auto-builds capacity and defense targets", () => {
+    expect(BUILD_PRIORITY).toEqual(["extension", "tower", "storage"]);
   });
 });
 
@@ -357,5 +310,61 @@ describe("findStoragePosition", () => {
     const terrain = terrainWith(["12,10", "10,13"]);
 
     expect(findStoragePosition(terrain, new Set(), spawn, new Set(["12,10"]))).toEqual({ x: 10, y: 13 });
+  });
+});
+
+describe("W22N18 布局约束", () => {
+  it("keeps new buildings exactly one Chebyshev tile from the lattice, never on it", () => {
+    const spawn = { x: 20, y: 20 };
+    const terrain = openTerrain(1, 48, 1, 48);
+    const lattice = diamondLattice(spawn, 7, 7, 3);
+    const latticeKeys = buildLayoutKeySet(lattice);
+
+    const extensions = findExtensionPositions(terrain, new Set(), spawn, 10, latticeKeys, undefined, latticeKeys, true);
+    expect(extensions).toHaveLength(10);
+    for (const pos of extensions) {
+      expect(latticeKeys.has(`${pos.x},${pos.y}`)).toBe(false);
+      expect(isAdjacentToKeySet(pos, latticeKeys)).toBe(true);
+    }
+
+    const tower = findTowerPosition(terrain, new Set(), spawn, { x: 40, y: 20 }, latticeKeys, undefined, latticeKeys, true);
+    expect(tower).toBeDefined();
+    expect(latticeKeys.has(`${tower?.x},${tower?.y}`)).toBe(false);
+    expect(tower !== undefined && isAdjacentToKeySet(tower, latticeKeys)).toBe(true);
+
+    const storage = findStoragePosition(terrain, new Set(), spawn, latticeKeys, undefined, latticeKeys, true);
+    expect(storage).toBeDefined();
+    expect(latticeKeys.has(`${storage?.x},${storage?.y}`)).toBe(false);
+    expect(storage !== undefined && isAdjacentToKeySet(storage, latticeKeys)).toBe(true);
+  });
+});
+
+describe("auditLayoutCoverage", () => {
+  it("flags covered building types without an adjacent road", () => {
+    const structures = [
+      { id: "spawn", structureType: "spawn", pos: { x: 10, y: 10 } },
+      { id: "extension", structureType: "extension", pos: { x: 20, y: 20 } },
+      { id: "tower", structureType: "tower", pos: { x: 20, y: 21 } },
+      { id: "storage", structureType: "storage", pos: { x: 20, y: 22 } },
+      { id: "lab", structureType: "lab", pos: { x: 20, y: 23 } },
+      { id: "container", structureType: "container", pos: { x: 30, y: 30 } },
+    ];
+    const roads = new Set(["10,11"]);
+
+    expect(auditLayoutCoverage(structures, roads).map((gap) => gap.id)).toEqual(["extension", "tower", "storage", "lab"]);
+  });
+});
+
+describe("collectExits / latticeRadii", () => {
+  it("detects W/E-only exits and elongates the lattice along E-W", () => {
+    Object.assign(globalThis, { TERRAIN_MASK_WALL: 1 });
+
+    const exits = collectExits({ getTerrain: () => ({ get: westEastExitTerrain }) } as unknown as Room);
+
+    expect(exits.horizontal).toBe(true);
+    expect(exits.vertical).toBe(false);
+    expect(exits.points).toHaveLength(20);
+    expect(latticeRadii(exits)).toEqual({ x: 9, y: 6 });
+    expect(latticeRadii({ points: [], horizontal: true, vertical: true })).toEqual({ x: 7, y: 7 });
   });
 });

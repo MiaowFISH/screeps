@@ -8,4 +8,7 @@ Object.assign(globalThis, {
   STRUCTURE_SPAWN: "spawn",
   STRUCTURE_EXTENSION: "extension",
   STRUCTURE_TOWER: "tower",
+  STRUCTURE_STORAGE: "storage",
+  TERRAIN_MASK_WALL: 1,
+  TERRAIN_MASK_SWAMP: 2,
 });

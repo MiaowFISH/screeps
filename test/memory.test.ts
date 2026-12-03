@@ -28,6 +28,19 @@ describe("migrateMemory", () => {
     expect(memory.config?.rooms?.W9N9).toEqual({ enabled: false });
   });
 
+  it("drops legacy dismantle plans when upgrading", () => {
+    const memory = memoryWith({
+      version: 1,
+      rooms: { W9N9: { dismantle: [{ id: "wall-a", x: 1, y: 1, since: 1 }] } } as unknown as Memory["rooms"],
+    });
+
+    migrateMemory(memory);
+
+    const room = memory.rooms?.W9N9 as (RoomMemory & { dismantle?: unknown }) | undefined;
+
+    expect(room?.dismantle).toBeUndefined();
+  });
+
   it("does not touch existing creep memory fields", () => {
     const memory = memoryWith({ creeps: { Harvester1: { role: "Harvester", sourceId: "abc" } } });
 

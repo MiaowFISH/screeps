@@ -30,6 +30,11 @@ const WALKABLE_STRUCTURE_TYPES: Readonly<Record<string, true>> = {
   extractor: true,
 };
 
+/** 纯函数：与已建成结构的可走列表同源；工地按建成后的结构类型判断可走性。 */
+export function isWalkableStructureType(structureType: string): boolean {
+  return WALKABLE_STRUCTURE_TYPES[structureType] === true;
+}
+
 export interface BlockingStructureLike {
   structureType: string;
   pos: { x: number; y: number };
@@ -37,7 +42,7 @@ export interface BlockingStructureLike {
 
 /** 纯函数：筛选会阻挡寻路的 structure；constructedWall 等非己方结构同样生效。 */
 export function collectBlockingStructures<T extends BlockingStructureLike>(structures: readonly T[]): T[] {
-  return structures.filter((structure) => WALKABLE_STRUCTURE_TYPES[structure.structureType] !== true);
+  return structures.filter((structure) => !isWalkableStructureType(structure.structureType));
 }
 
 /** 纯函数：阻挡结构占用的坐标集合，用于 source 容量与建造占用判断。 */

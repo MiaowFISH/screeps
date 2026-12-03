@@ -1,10 +1,38 @@
 import { describe, expect, it } from "vitest";
 
-import { MIN_WITHDRAW_ENERGY, SPAWN_ENERGY_RESERVE, canWithdrawEnergy, filterEnergyPickups, getWithdrawAllowance, getWithdrawAmount } from "../src/room/energy";
+import {
+  MIN_WITHDRAW_ENERGY,
+  SPAWN_ENERGY_RESERVE,
+  canWithdrawEnergy,
+  filterEnergyPickups,
+  getWithdrawAllowance,
+  getWithdrawAmount,
+  ENERGY_WAIT_TICKS,
+  shouldWaitForEnergy,
+} from "../src/room/energy";
 
 function structure(structureType: StructureConstant, energy: number, spawning: unknown = null) {
   return { structureType, store: { getUsedCapacity: () => energy }, spawning };
 }
+
+describe("shouldWaitForEnergy", () => {
+  const base = { harvesterCount: 1, energyCapacityAvailable: 350, waitTicks: 0, freeCapacity: 50 };
+
+  it("waits when a harvester can deliver and extensions exist", () => {
+    expect(shouldWaitForEnergy(base)).toBe(true);
+  });
+
+  it("does not wait without a harvester or without extensions", () => {
+    expect(shouldWaitForEnergy({ ...base, harvesterCount: 0 })).toBe(false);
+    expect(shouldWaitForEnergy({ ...base, energyCapacityAvailable: SPAWN_ENERGY_RESERVE })).toBe(false);
+  });
+
+  it("stops waiting at the timeout or when there is no free capacity", () => {
+    expect(shouldWaitForEnergy({ ...base, waitTicks: ENERGY_WAIT_TICKS })).toBe(false);
+    expect(shouldWaitForEnergy({ ...base, waitTicks: ENERGY_WAIT_TICKS - 1 })).toBe(true);
+    expect(shouldWaitForEnergy({ ...base, freeCapacity: 0 })).toBe(false);
+  });
+});
 
 describe("canWithdrawEnergy", () => {
   it("requires an extension to cover the planned withdraw", () => {
