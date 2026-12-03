@@ -118,10 +118,10 @@ export const run = (creep: Creep, state: RoomState): void => {
   }
 
   if (withdrawEnergy(creep, state)) {
-    // 从 extension 取到的能量直接用于建造，不再回 source。
+    // 取到的能量直接用于建造，不再回 source；没装满就继续取能，避免半载跑远路。
     delete creep.memory.miningSpot;
     delete creep.memory.energyWaitTicks;
-    creep.memory.building = true;
+    creep.memory.building = creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0;
     return;
   }
 

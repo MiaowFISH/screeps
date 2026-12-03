@@ -79,6 +79,10 @@ declare global {
     miningSpot?: { x: number; y: number; sourceId: string };
     /** builder 空手等待 harvester 投递的连续 tick 数；取到能量或回退采矿时清零。 */
     energyWaitTicks?: number;
+    /** upgrader 装填标记：true 表示还没装满、不出发；装满或等待超时后为 false。 */
+    filling?: boolean;
+    /** upgrader 装填阶段拿不到可支取能量的起始 tick；有进展即清零。 */
+    fillSince?: number;
     /** 移动卡住检测；到达目标或换目标后由移动代码清理。 */
     stuck?: StuckMemory;
   }

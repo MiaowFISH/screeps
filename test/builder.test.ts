@@ -6,35 +6,74 @@ import { CreepRole } from "../src/types";
 
 /**
  * 只桩掉 withdrawEnergy 路径实际用到的字段，不 mock 整个 Creep/RoomState。
+ * 每次 withdraw 成功按 extension 的 50 能量增加携带量，用于区分半载与满仓。
  */
-function setup() {
-  const pile = { structureType: STRUCTURE_EXTENSION, store: { getUsedCapacity: () => 50 } };
+function makeBuilder(energy: number, capacity: number) {
+  let carried = energy;
+  const extension = { id: "ext1", structureType: STRUCTURE_EXTENSION, store: { getUsedCapacity: () => 50 } };
   const creep = {
     memory: {} as CreepMemory,
-    store: { [RESOURCE_ENERGY]: 0, getFreeCapacity: () => 50 },
+    store: {
+      get [RESOURCE_ENERGY]() {
+        return carried;
+      },
+      getFreeCapacity: () => capacity - carried,
+    },
     pos: { findClosestByRange: (targets: unknown[]) => targets[0], getRangeTo: () => 1 },
-    withdraw: () => 0, // OK
-    say: () => {},
+    withdraw: vi.fn<() => number>(() => {
+      carried = Math.min(capacity, carried + 50);
+      return OK;
+    }),
+    build: vi.fn<() => number>(() => OK),
+    upgradeController: vi.fn<() => number>(() => OK),
+    repair: vi.fn<() => number>(() => OK),
+    say: vi.fn<() => void>(),
     room: { energyAvailable: 550, controller: null },
   };
-  return { creep, state: { room: creep.room, structures: [pile], containers: [] } as unknown as RoomState };
+  const state = { room: creep.room, structures: [extension], containers: [] } as unknown as RoomState;
+  return { creep, state };
 }
 
 describe("builder run", () => {
-  it("enters building after withdrawing from an extension", () => {
-    const { creep, state } = setup();
+  it("enters building after withdrawing a full load from an extension", () => {
+    const { creep, state } = makeBuilder(0, 50);
     run(creep as unknown as Creep, state);
+    expect(creep.memory.building).toBe(true);
+  });
+
+  it("keeps filling instead of departing when a 2-CARRY builder withdraws only half a load", () => {
+    const { creep, state } = makeBuilder(0, 100);
+
+    run(creep as unknown as Creep, state);
+
+    expect(creep.withdraw).toHaveBeenCalledTimes(1);
+    expect(creep.memory.building).toBe(false);
+    expect(creep.build).not.toHaveBeenCalled();
+    expect(creep.upgradeController).not.toHaveBeenCalled();
+
+    run(creep as unknown as Creep, state);
+
+    expect(creep.withdraw).toHaveBeenCalledTimes(2);
     expect(creep.memory.building).toBe(true);
   });
 
   it("waits near extensions until a harvester delivers, then clears the counter", () => {
     let extensionEnergy = 0;
+    let carried = 0;
     const pile = { structureType: STRUCTURE_EXTENSION, store: { getUsedCapacity: () => extensionEnergy } };
     const creep = {
       memory: {} as CreepMemory,
-      store: { [RESOURCE_ENERGY]: 0, getFreeCapacity: () => 50 },
+      store: {
+        get [RESOURCE_ENERGY]() {
+          return carried;
+        },
+        getFreeCapacity: () => 50 - carried,
+      },
       pos: { findClosestByRange: (targets: unknown[]) => targets[0], getRangeTo: () => 1 },
-      withdraw: () => OK,
+      withdraw: () => {
+        carried = 50;
+        return OK;
+      },
       say: vi.fn<() => void>(),
       room: { energyAvailable: 350, energyCapacityAvailable: 350, controller: null },
     };
