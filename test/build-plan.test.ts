@@ -36,12 +36,15 @@ function site(structureType: string, x: number, y: number, id = `site-${structur
   return { id, structureType, pos: position(x, y), remove: vi.fn<() => number>(() => OK) };
 }
 
-function makeRoom(name: string, structures: FakeStructure[]): FakeRoom {
+function makeRoom(name: string, structures: FakeStructure[], terrainGet: (x: number, y: number) => number = () => 0): FakeRoom {
   return {
     name,
     controller: { level: 3, my: true, pos: position(20, 20) },
-    find: (_type, options) => (options?.filter ? structures.filter(options.filter) : structures),
-    getTerrain: () => ({ get: () => 0 }),
+    find: (type, options) => {
+      if (type !== FIND_STRUCTURES) return [];
+      return options?.filter ? structures.filter(options.filter) : structures;
+    },
+    getTerrain: () => ({ get: terrainGet }),
     createConstructionSite: vi.fn<() => number>(() => OK),
   };
 }
@@ -73,6 +76,7 @@ beforeEach(() => {
   gameTime += 1;
   Object.assign(globalThis, {
     FIND_STRUCTURES: 5,
+    FIND_MINERALS: 6,
     STRUCTURE_STORAGE: "storage",
     STRUCTURE_ROAD: "road",
     TERRAIN_MASK_WALL: 1,
@@ -162,5 +166,46 @@ describe("planConstruction 输入未变时跳过重复规划", () => {
     planConstruction(state);
     expect(room.createConstructionSite).toHaveBeenCalledTimes(2);
     expect(search).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe("planConstruction 工地可达性", () => {
+  it("删掉四周无可站立邻格的 extension 工地", () => {
+    const structures = builtTargets();
+    const sites = [site(STRUCTURE_EXTENSION, 20, 20)];
+    // 除工地自身外全部是墙：四周没有可站立的邻格，creep 永远无法靠近。
+    const room = makeRoom("W6N6", structures, (x, y) => (x === 20 && y === 20 ? 0 : 1));
+    const state = makeState(room, structures, sites);
+
+    planConstruction(state);
+
+    expect(sites[0].remove).toHaveBeenCalledTimes(1);
+    expect(room.createConstructionSite).not.toHaveBeenCalled();
+  });
+
+  it("保留有可站立邻格的 extension 工地", () => {
+    const structures = builtTargets();
+    const sites = [site(STRUCTURE_EXTENSION, 20, 20)];
+    const room = makeRoom("W7N7", structures);
+    const state = makeState(room, structures, sites);
+
+    planConstruction(state);
+
+    expect(sites[0].remove).not.toHaveBeenCalled();
+  });
+});
+
+describe("planConstruction tower 工地清理", () => {
+  it("删掉落在禁止区（controller 8 邻域）的 tower 工地", () => {
+    const structures = builtTargets()
+      .filter((item) => item.structureType === STRUCTURE_EXTENSION)
+      .slice(0, 9);
+    const sites = [site(STRUCTURE_TOWER, 21, 20)];
+    const room = makeRoom("W8N8", structures);
+    const state = makeState(room, structures, sites);
+
+    planConstruction(state);
+
+    expect(sites[0].remove).toHaveBeenCalledTimes(1);
   });
 });

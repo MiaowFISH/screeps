@@ -381,3 +381,6 @@ tsconfig.temp.json
 *.tsbuildinfo
 .analysis/
 
+
+# Local audit scratch output
+scratch/

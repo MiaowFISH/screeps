@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { CURRENT_MEMORY_VERSION, findDeadCreepMemoryNames, migrateMemory } from "../src/memory";
+import { CURRENT_MEMORY_VERSION, cleanInactiveRoomMemory, findDeadCreepMemoryNames, migrateMemory } from "../src/memory";
 
 function memoryWith(partial: Partial<Memory> = {}): Memory {
   return { creeps: {}, powerCreeps: {}, flags: {}, rooms: {}, spawns: {}, ...partial };
@@ -58,5 +58,33 @@ describe("findDeadCreepMemoryNames", () => {
 
   it("returns an empty list when Memory.creeps is empty", () => {
     expect(findDeadCreepMemoryNames([], new Set(), new Set())).toEqual([]);
+  });
+});
+
+describe("cleanInactiveRoomMemory", () => {
+  it("clears spawn wait markers only for rooms no longer processed", () => {
+    const memory = memoryWith({
+      rooms: {
+        W9N9: { spawnWaitSince: 100 },
+        W10N11: { spawnWaitSince: 200 },
+      },
+    });
+
+    cleanInactiveRoomMemory(memory, ["W9N9"]);
+
+    expect(memory.rooms).toEqual({ W9N9: { spawnWaitSince: 100 } });
+  });
+
+  it("deletes empty room entries but keeps other fields", () => {
+    const memory = memoryWith({
+      rooms: {
+        W1N1: {},
+        W2N2: { spawnWaitSince: 300 },
+      },
+    });
+
+    cleanInactiveRoomMemory(memory, []);
+
+    expect(memory.rooms).toEqual({});
   });
 });

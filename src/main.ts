@@ -1,4 +1,4 @@
-import { findDeadCreepMemoryNames, migrateMemory } from "./memory.js";
+import { cleanInactiveRoomMemory, findDeadCreepMemoryNames, migrateMemory } from "./memory.js";
 import * as BuilderRole from "./role/builder.js";
 import * as HarvesterRole from "./role/harvester.js";
 import * as UpgraderRole from "./role/upgrader.js";
@@ -79,6 +79,11 @@ function runTick(): void {
     if (!isRoomEnabled(Memory, room.name)) continue;
     states.push(collectRoomState(room, creepsByRoom.get(room.name) ?? EMPTY_CREEPS));
   }
+
+  cleanInactiveRoomMemory(
+    Memory,
+    states.map((state) => state.room.name),
+  );
 
   for (const state of states) {
     for (const tower of state.towers) {

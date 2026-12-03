@@ -15,6 +15,11 @@ export interface RoomState {
   damagedStructures: AnyStructure[];
   /** 本房正在孵化的 creep memory：只用于角色计数与 source 占用，不执行 role。 */
   spawningMemories: CreepMemory[];
+  /**
+   * 本 tick builder/upgrader 取能时必须保留的产兵能量。
+   * runSpawn 在攒目标身体时抬高；未设置时按 SPAWN_ENERGY_RESERVE。
+   */
+  spawnReserve?: number;
 }
 
 /** 可被 creep 走上去的 structure；其余带 pos 的结构（含 constructedWall）都按阻挡处理。 */

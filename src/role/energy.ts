@@ -16,7 +16,7 @@ export function isWorking(wasWorking: boolean, energy: number, freeCapacity: num
  * 返回 true 表示本 tick 已处理（在移动或已取到能量）；没有额度或没有目标时交给采集。
  */
 export function withdrawEnergy(creep: Creep, state: RoomState): boolean {
-  const amount = getWithdrawAmount(creep.store.getFreeCapacity(RESOURCE_ENERGY), state.room.energyAvailable);
+  const amount = getWithdrawAmount(creep.store.getFreeCapacity(RESOURCE_ENERGY), state.room.energyAvailable, state.spawnReserve);
   if (amount <= 0) return false;
 
   const targets = filterEnergyPickups(state.structures, amount);

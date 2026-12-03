@@ -58,6 +58,11 @@ describe("getWithdrawAllowance", () => {
     expect(getWithdrawAllowance(350)).toBe(50);
     expect(getWithdrawAllowance(550)).toBe(250);
   });
+
+  it("honors a temporary larger reserve while saving for a body", () => {
+    expect(getWithdrawAllowance(799, 800)).toBe(0);
+    expect(getWithdrawAllowance(850, 800)).toBe(50);
+  });
 });
 
 describe("getWithdrawAmount", () => {

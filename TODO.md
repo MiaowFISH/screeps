@@ -3,7 +3,7 @@
 更新时间：2026-12-02
 当前阶段：0，迭代链路
 
-当前状态：MMO `W22N19` RCL2；3 个 harvester（1 个绑 source A、2 个绑 B），source A 已实际采集；road 工地沿 x=32 推进，(32,39) 已开工，未新增 (28,40) 工地；CPU 约 1.4–2.4/20，bucket 10000。
+当前状态：私有服 `W9N9` RCL5（30 extension / 2 tower / 1 storage，本轮新增的 10 extension + 1 tower 已建成，已恢复铺路）、`W10N11` RCL6（21 extension / 1 tower / 1 storage，19 个 extension 工地 + 1 个 tower 工地待建）；已观察到 12 部件 800 身体。MMO `W22N19` 仍 RCL2，本轮未推 MMO。
 
 ## 进行中
 
@@ -11,14 +11,20 @@
 
 ## 下一步
 
-- [ ] 私有服 staging profile：1 秒 tick、CPU 20、GCL1，用于发布前回归
-- [ ] e2e 增加 spawn 能量采样断言：连续采样确认 spawn/房间能量不归零
+- [ ] 私有服 staging profile：RCL3 房间 / 1 秒 tick / CPU 20，用于发布前回归；当前私有服没有 RCL3 房
+- [ ] e2e 增加 spawn 能量采样与 800 身体断言：连续采样确认 spawn/房间能量不归零、观察到 12 部件身体
 - [ ] e2e `creeps-non-decreasing` 容忍死亡→补孵的短暂 14→13→14，避免误报
-- [ ] 道路维修：RCL2 没有 tower 时只建不修；RCL3 有 tower 后把 road 纳入 tower 维修目标
+- [ ] container：RCL0-8 均可建（上限 5），下一步做 container mining / hauler，不在本轮范围
 - [ ] 多房与跨 tick 房间缓存：当前每房每 tick 重新 find，规模上去需要评估 CPU
 
 ## 已完成
 
+- [x] RCL1-8 建造目标（2026-12-02）：按引擎 CONTROLLER_STRUCTURES 补齐 extension 0/5/10/20/30/40/50/60、tower 0/0/1/1/2/2/3/6、storage 0/0/0/1/1/1/1/1；RCL3 仍为 10 ext + 1 tower
+- [x] 800 身体与有界攒兵（2026-12-02）：>=800 统一 4W/4C/4M（成本 800、满速）；按容量选目标身体成本，能量不足且还有 harvester 时最多等 100 tick，spawn 预留动态抬高到目标成本，无 harvester 立即产兵
+- [x] 工地可达性（2026-12-02）：extension/tower/storage 选址要求至少一个可站立邻格；已存在的 extension 工地若四周被墙/结构/工地围死则每 tick 清理 1 个，修复 W10N11 所有 builder 卡在 (3,28) 口袋、建造进度 0 的死锁
+- [x] tower 维修下限（2026-12-02）：能量低于 300 不修，敌人优先不变；road 已在 damagedStructures 中
+- [x] 选址半径与占用（2026-12-02）：extension 必要时扩到 5/6 格；occupied 纳入已有 road、source、controller、mineral，避免工地反复落在不可建格
+- [x] W9N9/W10N11 RCL5/6 扩建验证（2026-12-02）：W9N9 的 10 个新 extension 与 1 个新 tower 已建成，目标建成后恢复 road 规划；W10N11 已建成 1 个新 extension，其余 19 个 extension + 1 个 tower 工地继续推进；观察到 7 个 12 部件 800 身体
 - [x] CPU 热点分析（2026-12-02）：私有服 2 房 RCL5 / 14 creep 实测，分段计时显示建造规划约 45%（每 tick 6 次 PathFinder + 2 次 48×48 地形扫描）、role 约 47%、房间快照约 4%；给 `planConstruction` 加输入签名缓存，输入未变且上次无产出时跳过地形/寻路/选址，e2e 同场景 CPU 均值 9.84 → 6.26（-36%）
 - [x] builder/upgrader 满仓进入工作态（2026-12-02）：统一 `isWorking`；满仓（或 withdraw）才进入，进入后用到 0，空 source 且有能量时直接工作，修复 2 能量就建造/升级
 - [x] CPU 输入签名缓存（2026-12-02）：`planSignature` 含 blocking `type@x,y`、己方结构/工地 id、spawn id、RCL 目标数量；同数量换位置会重算

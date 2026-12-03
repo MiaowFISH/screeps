@@ -1,5 +1,6 @@
 import { CreepRole } from "../types.js";
-import { getCreepBody } from "../utils/body.js";
+import { getBodyCost, getCreepBody } from "../utils/body.js";
+import { SPAWN_ENERGY_RESERVE } from "./energy.js";
 import { collectBlockingStructureKeys, collectCountedMemories, findBlockingStructures, type RoomState } from "./roomState.js";
 
 /**
@@ -75,6 +76,32 @@ export function pickRole(counts: RoleCounts, targets: RoleTargets): CreepRole | 
   if (counts[CreepRole.BUILDER] < targets.builder) return CreepRole.BUILDER;
   if (counts[CreepRole.UPGRADER] < targets.upgrader) return CreepRole.UPGRADER;
   return undefined;
+}
+
+/** 攒目标身体成本的等待上限；超时后用当前能量能负担的身体，避免无限等待。 */
+export const BODY_WAIT_TICKS = 100;
+
+export interface BodyWaitInput {
+  energyAvailable: number;
+  /** 按房间能量容量算出的目标身体成本。 */
+  targetBodyCost: number;
+  harvesterCount: number;
+  /** 本轮等待开始的 tick；undefined 表示本轮还没开始等。 */
+  waitSince: number | undefined;
+  now: number;
+}
+
+/**
+ * 是否继续等目标身体：
+ * - 当前能量已经够目标成本：不等；
+ * - 没有 harvester：立即产兵。这是恢复边界，避免全灭 + 低能量时死锁；
+ * - 等待超过 BODY_WAIT_TICKS：立即产兵，避免一直等不到。
+ */
+export function shouldWaitForBody(input: BodyWaitInput): boolean {
+  if (input.energyAvailable >= input.targetBodyCost) return false;
+  if (input.harvesterCount <= 0) return false;
+  if (input.waitSince === undefined) return true;
+  return input.now - input.waitSince < BODY_WAIT_TICKS;
 }
 
 /** 返回第一个空闲 spawn；全部在孵化中时返回 undefined。 */
@@ -239,9 +266,21 @@ function showSpawning(spawns: readonly StructureSpawn[]): void {
   }
 }
 
+/** 取房间运行期 Memory；缺省时补一个空对象。 */
+function getRoomSpawnMemory(roomName: string): RoomMemory {
+  const rooms = (Memory.rooms ??= {});
+  return (rooms[roomName] ??= {});
+}
+
+function clearSpawnWait(memory: RoomMemory): void {
+  if (memory.spawnWaitSince !== undefined) delete memory.spawnWaitSince;
+}
+
 /**
  * 单个房间的产兵：每 tick 最多挑一个空闲 spawn 产一个 creep。
  * 没有空闲 spawn 或人口达标时不做任何事。
+ * 先按房间能量容量确定目标身体成本；能量不够时（仍有 harvester）有界等待，
+ * 等不到再退化为当前能量能负担的身体。没有 harvester 时立即产兵，保证恢复边界。
  */
 export function runSpawn(state: RoomState): void {
   showSpawning(state.spawns);
@@ -250,8 +289,33 @@ export function runSpawn(state: RoomState): void {
   if (!spawn) return;
 
   const memories = collectCountedMemories(state.creeps, state.spawningMemories);
-  const role = pickRole(countRoles(memories), getRoleTargets(state.room.energyCapacityAvailable));
-  if (!role) return;
+  const counts = countRoles(memories);
+  const role = pickRole(counts, getRoleTargets(state.room.energyCapacityAvailable));
+  const roomMemory = getRoomSpawnMemory(state.room.name);
+  if (!role) {
+    clearSpawnWait(roomMemory);
+    state.spawnReserve = SPAWN_ENERGY_RESERVE;
+    return;
+  }
+
+  const energyAvailable = state.room.energyAvailable;
+  const targetBodyCost = getBodyCost(getCreepBody(role, state.room.energyCapacityAvailable));
+  const waitForBody = shouldWaitForBody({
+    energyAvailable,
+    targetBodyCost,
+    harvesterCount: counts[CreepRole.HARVESTER],
+    waitSince: roomMemory.spawnWaitSince,
+    now: Game.time,
+  });
+  if (waitForBody) {
+    // 等待期间把产兵预留抬到目标身体成本，builder/upgrader 不再从 extension 抽走这份能量。
+    roomMemory.spawnWaitSince ??= Game.time;
+    state.spawnReserve = targetBodyCost;
+    return;
+  }
+
+  clearSpawnWait(roomMemory);
+  state.spawnReserve = SPAWN_ENERGY_RESERVE;
 
   const memory: CreepMemory = { role, room: state.room.name };
   if (role === CreepRole.HARVESTER) {
@@ -259,7 +323,7 @@ export function runSpawn(state: RoomState): void {
   }
 
   const name = `${role}_${state.room.name}_${Game.time}`;
-  const result = spawn.spawnCreep(getCreepBody(role, state.room.energyAvailable), name, { memory });
+  const result = spawn.spawnCreep(getCreepBody(role, energyAvailable), name, { memory });
   if (result === OK) {
     console.log(`[spawn] ${state.room.name}/${spawn.name} -> ${name}`);
   } else if (result !== ERR_NOT_ENOUGH_ENERGY) {

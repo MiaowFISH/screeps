@@ -17,17 +17,18 @@ export interface PickupOptions {
   allowSpawn?: boolean;
 }
 
-/** 房间层面的取能额度：只花超过 SPAWN_ENERGY_RESERVE 的总能量，避免饿死产兵。 */
-export function getWithdrawAllowance(roomEnergyAvailable: number): number {
-  return Math.max(0, roomEnergyAvailable - SPAWN_ENERGY_RESERVE);
+/** 房间层面的取能额度：只花超过产兵预留的能量，避免饿死产兵。 */
+export function getWithdrawAllowance(roomEnergyAvailable: number, reserve: number = SPAWN_ENERGY_RESERVE): number {
+  return Math.max(0, roomEnergyAvailable - reserve);
 }
 
 /**
  * 本 tick 实际支取量：受 creep 剩余容量与房间额度共同限制。
  * 支取量低于 MIN_WITHDRAW_ENERGY 时不取（回退采集），除非 creep 本身装不下更多。
+ * @param reserve 产兵预留；spawn 攒大身体时会临时抬高
  */
-export function getWithdrawAmount(freeCapacity: number, roomEnergyAvailable: number): number {
-  const amount = Math.min(freeCapacity, getWithdrawAllowance(roomEnergyAvailable));
+export function getWithdrawAmount(freeCapacity: number, roomEnergyAvailable: number, reserve: number = SPAWN_ENERGY_RESERVE): number {
+  const amount = Math.min(freeCapacity, getWithdrawAllowance(roomEnergyAvailable, reserve));
   if (amount < MIN_WITHDRAW_ENERGY && freeCapacity >= MIN_WITHDRAW_ENERGY) return 0;
   return amount;
 }

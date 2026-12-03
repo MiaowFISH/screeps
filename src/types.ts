@@ -30,6 +30,12 @@ declare global {
     rooms: Record<string, RoomStats>;
   }
 
+  /** 单房间运行期状态；缺省视为空。 */
+  interface RoomMemory {
+    /** spawn 开始等待目标身体成本的 tick；undefined 表示未在等待。 */
+    spawnWaitSince?: number;
+  }
+
   interface Memory {
     /** Memory 结构版本；旧 Memory 视为 0，由 migrateMemory 升级。 */
     version?: number;

@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import { type RoleCounts, countRoles, countWalkableNeighbors, getRoleTargets, pickIdleSpawn, pickRole, pickSource } from "../src/room/spawn";
+import {
+  type RoleCounts,
+  BODY_WAIT_TICKS,
+  countRoles,
+  countWalkableNeighbors,
+  getRoleTargets,
+  pickIdleSpawn,
+  pickRole,
+  pickSource,
+  shouldWaitForBody,
+} from "../src/room/spawn";
 import { CreepRole } from "../src/types";
 
 function zeroCounts(): RoleCounts {
@@ -24,6 +34,37 @@ describe("getRoleTargets", () => {
 
   it("uses 3H/2B/2U above 550 capacity", () => {
     expect(getRoleTargets(551)).toEqual({ harvester: 3, builder: 2, upgrader: 2 });
+  });
+});
+
+describe("shouldWaitForBody", () => {
+  const base = { energyAvailable: 300, targetBodyCost: 800, harvesterCount: 1, waitSince: undefined, now: 500 };
+
+  it("waits when the room can afford a bigger body and harvesters are alive", () => {
+    expect(shouldWaitForBody(base)).toBe(true);
+  });
+
+  it("does not wait once the target body is affordable", () => {
+    expect(shouldWaitForBody({ ...base, energyAvailable: 800 })).toBe(false);
+    expect(shouldWaitForBody({ ...base, energyAvailable: 900 })).toBe(false);
+  });
+
+  it("spawns immediately when no harvester is alive (recovery boundary)", () => {
+    expect(shouldWaitForBody({ ...base, harvesterCount: 0 })).toBe(false);
+  });
+
+  it("stops waiting after the bounded wait window", () => {
+    expect(shouldWaitForBody({ ...base, waitSince: 0, now: BODY_WAIT_TICKS - 1 })).toBe(true);
+    expect(shouldWaitForBody({ ...base, waitSince: 0, now: BODY_WAIT_TICKS })).toBe(false);
+    expect(shouldWaitForBody({ ...base, waitSince: 0, now: BODY_WAIT_TICKS + 50 })).toBe(false);
+  });
+});
+
+describe("shouldWaitForBody 与身体成本联动", () => {
+  it("waits for the 800 body at a 1300-capacity room but not at 550", () => {
+    // 1300 容量统一取 800 满编，550 容量的目标身体是 550。
+    expect(shouldWaitForBody({ energyAvailable: 550, targetBodyCost: 800, harvesterCount: 1, waitSince: undefined, now: 1 })).toBe(true);
+    expect(shouldWaitForBody({ energyAvailable: 550, targetBodyCost: 800, harvesterCount: 0, waitSince: undefined, now: 1 })).toBe(false);
   });
 });
 

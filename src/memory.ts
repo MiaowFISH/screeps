@@ -30,6 +30,24 @@ export function findDeadCreepMemoryNames(
 }
 
 /**
+ * 清理本 tick 不再处理的房间上的临时字段；房间条目为空时一并删除。
+ * 房间被关闭、controller 丢失或暂时不可见时，spawn 等待标记不应悬空。
+ */
+export function cleanInactiveRoomMemory(memory: Memory, activeRoomNames: readonly string[]): void {
+  if (!memory.rooms) return;
+  for (const roomName of Object.keys(memory.rooms)) {
+    if (activeRoomNames.includes(roomName)) continue;
+    const roomMemory = memory.rooms[roomName];
+    if (!roomMemory) {
+      delete memory.rooms[roomName];
+      continue;
+    }
+    delete roomMemory.spawnWaitSince;
+    if (Object.keys(roomMemory).length === 0) delete memory.rooms[roomName];
+  }
+}
+
+/**
  * 幂等迁移：重复调用不会重复应用。
  * @returns 迁移后的版本号
  */

@@ -1,4 +1,4 @@
-import { collectBlockingStructureKeys, findBlockingStructures, type RoomState } from "./roomState.js";
+import { findBlockingStructures, type RoomState } from "./roomState.js";
 
 /** 纯函数使用的坐标；与 RoomPosition 解耦，便于单测。 */
 export interface Coord {
@@ -29,12 +29,19 @@ export interface StructureTargets {
 
 type TargetType = keyof StructureTargets;
 
-/** 各 RCL 的目标建筑数量；RCL1 不规划任何建筑。 */
+/** 各 RCL 的目标建筑数量，与引擎 CONTROLLER_STRUCTURES 一致；只规划这三类。 */
+const EXTENSION_TARGETS: readonly number[] = [0, 0, 5, 10, 20, 30, 40, 50, 60];
+const TOWER_TARGETS: readonly number[] = [0, 0, 0, 1, 1, 2, 2, 3, 6];
+const STORAGE_TARGETS: readonly number[] = [0, 0, 0, 0, 1, 1, 1, 1, 1];
+
+/** 各 RCL 的目标建筑数量；RCL0/1 不规划任何建筑，RCL8 封顶。 */
 export function getStructureTargets(rcl: number): StructureTargets {
-  if (rcl >= 4) return { extension: 20, tower: 1, storage: 1 };
-  if (rcl === 3) return { extension: 10, tower: 1, storage: 0 };
-  if (rcl === 2) return { extension: 5, tower: 0, storage: 0 };
-  return { extension: 0, tower: 0, storage: 0 };
+  const level = Math.min(8, Math.max(0, Math.floor(rcl)));
+  return {
+    extension: EXTENSION_TARGETS[level],
+    tower: TOWER_TARGETS[level],
+    storage: STORAGE_TARGETS[level],
+  };
 }
 
 /** 与 RoomPosition.getRangeTo 一致：切比雪夫距离。 */
@@ -49,6 +56,64 @@ function positionKey(x: number, y: number): string {
 function isBuildable(terrain: TerrainSnapshot, occupied: ReadonlySet<string>, x: number, y: number): boolean {
   const key = positionKey(x, y);
   return terrain.plain.has(key) && !occupied.has(key);
+}
+
+/** 邻域可站立格的键；只返回房间边界内、非墙、不在占用集合的格。 */
+function walkableNeighbors(terrain: TerrainSnapshot, blocked: ReadonlySet<string>, pos: Coord): string[] {
+  const result: string[] = [];
+  for (let dy = -1; dy <= 1; dy += 1) {
+    for (let dx = -1; dx <= 1; dx += 1) {
+      if (dx === 0 && dy === 0) continue;
+      const x = pos.x + dx;
+      const y = pos.y + dy;
+      if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+      const key = positionKey(x, y);
+      if (!terrain.plain.has(key) && !terrain.swamp.has(key)) continue;
+      if (blocked.has(key)) continue;
+      result.push(key);
+    }
+  }
+  return result;
+}
+
+/**
+ * 从 origin 的可站立邻格出发做连通块搜索，返回 creep 实际能走到的格。
+ * origin 自身通常是 spawn 等障碍格，因此从邻格起步。
+ */
+export function collectReachableTiles(terrain: TerrainSnapshot, blocked: ReadonlySet<string>, origin: Coord): Set<string> {
+  const reachable = new Set<string>();
+  const queue: Coord[] = [];
+  for (const key of walkableNeighbors(terrain, blocked, origin)) {
+    if (reachable.has(key)) continue;
+    reachable.add(key);
+    const [x, y] = key.split(",").map(Number);
+    queue.push({ x, y });
+  }
+  while (queue.length > 0) {
+    const current = queue.pop();
+    if (!current) break;
+    for (const key of walkableNeighbors(terrain, blocked, current)) {
+      if (reachable.has(key)) continue;
+      reachable.add(key);
+      const [x, y] = key.split(",").map(Number);
+      queue.push({ x, y });
+    }
+  }
+  return reachable;
+}
+
+/** 目标格是否有 creep 连通块内的相邻格；没有则永远无法靠近施工点。 */
+export function hasReachableNeighbor(reachable: ReadonlySet<string>, pos: Coord): boolean {
+  for (let dy = -1; dy <= 1; dy += 1) {
+    for (let dx = -1; dx <= 1; dx += 1) {
+      if (dx === 0 && dy === 0) continue;
+      const x = pos.x + dx;
+      const y = pos.y + dy;
+      if (x < 1 || x > 48 || y < 1 || y > 48) continue;
+      if (reachable.has(positionKey(x, y))) return true;
+    }
+  }
+  return false;
 }
 
 const EMPTY_KEYS: ReadonlySet<string> = new Set<string>();
@@ -90,6 +155,7 @@ export function findExtensionPositions(
   spawn: Coord,
   limit: number,
   forbidden: ReadonlySet<string> = EMPTY_KEYS,
+  accessible?: (pos: Coord) => boolean,
 ): Coord[] {
   if (limit <= 0) return [];
 
@@ -106,6 +172,7 @@ export function findExtensionPositions(
 
         const key = positionKey(x, y);
         if (!terrain.plain.has(key) || occupied.has(key) || forbidden.has(key)) continue;
+        if (accessible && !accessible({ x, y })) continue;
 
         candidates.push({ x, y, range });
       }
@@ -114,13 +181,22 @@ export function findExtensionPositions(
 
   collectRange(2, 3);
   if (candidates.length < limit) collectRange(4, 4);
+  if (candidates.length < limit) collectRange(5, 5);
+  if (candidates.length < limit) collectRange(6, 6);
 
   candidates.sort((a, b) => a.range - b.range || a.y - b.y || a.x - b.x);
   return candidates.slice(0, limit).map(({ x, y }) => ({ x, y }));
 }
 
 /** tower 候选：plain、未占用，优先靠近 spawn 与 controller 连线的中点。 */
-export function findTowerPosition(terrain: TerrainSnapshot, occupied: ReadonlySet<string>, spawn: Coord, controller: Coord): Coord | undefined {
+export function findTowerPosition(
+  terrain: TerrainSnapshot,
+  occupied: ReadonlySet<string>,
+  spawn: Coord,
+  controller: Coord,
+  forbidden: ReadonlySet<string> = EMPTY_KEYS,
+  accessible?: (pos: Coord) => boolean,
+): Coord | undefined {
   const midX = (spawn.x + controller.x) / 2;
   const midY = (spawn.y + controller.y) / 2;
 
@@ -131,6 +207,8 @@ export function findTowerPosition(terrain: TerrainSnapshot, occupied: ReadonlySe
   for (let y = 1; y <= 48; y += 1) {
     for (let x = 1; x <= 48; x += 1) {
       if (!isBuildable(terrain, occupied, x, y)) continue;
+      if (forbidden.has(positionKey(x, y))) continue;
+      if (accessible && !accessible({ x, y })) continue;
 
       const score = (x - midX) ** 2 + (y - midY) ** 2;
       const spawnRange = rangeBetween({ x, y }, spawn);
@@ -146,13 +224,21 @@ export function findTowerPosition(terrain: TerrainSnapshot, occupied: ReadonlySe
 }
 
 /** storage 候选：plain、未占用，离 spawn 最近。 */
-export function findStoragePosition(terrain: TerrainSnapshot, occupied: ReadonlySet<string>, spawn: Coord): Coord | undefined {
+export function findStoragePosition(
+  terrain: TerrainSnapshot,
+  occupied: ReadonlySet<string>,
+  spawn: Coord,
+  forbidden: ReadonlySet<string> = EMPTY_KEYS,
+  accessible?: (pos: Coord) => boolean,
+): Coord | undefined {
   let best: Coord | undefined;
   let bestRange = Infinity;
 
   for (let y = 1; y <= 48; y += 1) {
     for (let x = 1; x <= 48; x += 1) {
       if (!isBuildable(terrain, occupied, x, y)) continue;
+      if (forbidden.has(positionKey(x, y))) continue;
+      if (accessible && !accessible({ x, y })) continue;
 
       const range = rangeBetween({ x, y }, spawn);
       if (range < bestRange) {
@@ -255,16 +341,47 @@ function priorityTargetsBuilt(state: RoomState, targets: StructureTargets): bool
   return TARGET_ORDER.every((type) => countStructures(state, type) >= targets[type]);
 }
 
-/** 阻挡结构 + 己方 structures + construction sites 的占用坐标。 */
-function collectOccupied(state: RoomState): Set<string> {
-  const occupied = collectBlockingStructureKeys(findBlockingStructures(state.room));
-  for (const structure of state.structures) {
-    occupied.add(positionKey(structure.pos.x, structure.pos.y));
+/** 占用集合的输入：所有会阻止放工地或铺路的坐标来源。 */
+export interface Positioned {
+  pos: Coord;
+}
+
+export interface OccupiedPositions {
+  blockingStructures: readonly Positioned[];
+  structures: readonly Positioned[];
+  constructionSites: readonly Positioned[];
+  roads: readonly Positioned[];
+  sources: readonly Positioned[];
+  controller: Positioned | undefined;
+  minerals: readonly Positioned[];
+}
+
+/**
+ * 纯函数：阻挡结构、己方 structures（含 road）、工地、road、source、controller、mineral 的坐标并集。
+ * road 可行走，不在 blocking structure 里，需要单独传入。
+ */
+export function collectOccupiedKeys(input: OccupiedPositions): Set<string> {
+  const occupied = new Set<string>();
+  const lists = [input.blockingStructures, input.structures, input.constructionSites, input.roads, input.sources, input.minerals];
+  for (const list of lists) {
+    for (const item of list) occupied.add(positionKey(item.pos.x, item.pos.y));
   }
-  for (const site of state.constructionSites) {
-    occupied.add(positionKey(site.pos.x, site.pos.y));
-  }
+  if (input.controller) occupied.add(positionKey(input.controller.pos.x, input.controller.pos.y));
   return occupied;
+}
+
+/** 阻挡结构 + 己方 structures + 工地 + road/source/controller/mineral 的占用坐标。 */
+function collectOccupied(state: RoomState): Set<string> {
+  return collectOccupiedKeys({
+    blockingStructures: findBlockingStructures(state.room),
+    structures: state.structures,
+    constructionSites: state.constructionSites,
+    // road 可行走，可能不在 FIND_MY_STRUCTURES 里；显式补一次，避免新工地反复选到 road 格。
+    roads: state.room.find(FIND_STRUCTURES, { filter: (structure) => structure.structureType === STRUCTURE_ROAD }),
+    sources: state.sources,
+    controller: state.room.controller,
+    minerals: state.room.find(FIND_MINERALS),
+  });
 }
 
 /**
@@ -376,6 +493,22 @@ function tryCreate(room: Room, positions: readonly Coord[], structureType: Build
   return false;
 }
 
+/** 寻路可站立性判定用的阻挡格：阻挡结构 + 非 road 工地 + source/controller/mineral。 */
+function collectAccessBlocked(state: RoomState): Set<string> {
+  const blocked = new Set<string>();
+  for (const structure of findBlockingStructures(state.room)) {
+    blocked.add(positionKey(structure.pos.x, structure.pos.y));
+  }
+  for (const site of state.constructionSites) {
+    if (site.structureType !== STRUCTURE_ROAD) blocked.add(positionKey(site.pos.x, site.pos.y));
+  }
+  for (const source of state.sources) blocked.add(positionKey(source.pos.x, source.pos.y));
+  const controller = state.room.controller;
+  if (controller) blocked.add(positionKey(controller.pos.x, controller.pos.y));
+  for (const mineral of state.room.find(FIND_MINERALS)) blocked.add(positionKey(mineral.pos.x, mineral.pos.y));
+  return blocked;
+}
+
 /**
  * 每房每 tick 最多创建一个工地，优先级 extension → tower → storage → road。
  * road 要求高优先级目标已建成，路径取 spawn → source / controller；不规划 wall/rampart。
@@ -404,9 +537,19 @@ export function planConstruction(state: RoomState): void {
     paths,
   );
 
-  // 每 tick 最多清理 1 个落在禁区内的 extension 工地；tower/storage 工地不动。
+  const accessBlocked = collectAccessBlocked(state);
+  const reachable = collectReachableTiles(terrain, accessBlocked, spawn.pos);
+  const accessible = (pos: Coord) => hasReachableNeighbor(reachable, pos);
+
+  // 每 tick 最多清理 1 个工地：extension 检查禁区与可达性；tower 只检查禁区；storage 不动。
   for (const site of state.constructionSites) {
-    if (shouldRemoveExtensionSite(site, forbidden)) {
+    const forbiddenSite = forbidden.has(positionKey(site.pos.x, site.pos.y));
+    if (site.structureType === STRUCTURE_EXTENSION) {
+      if (forbiddenSite || !accessible(site.pos)) {
+        site.remove();
+        return;
+      }
+    } else if (site.structureType === STRUCTURE_TOWER && forbiddenSite) {
       site.remove();
       return;
     }
@@ -427,13 +570,13 @@ export function planConstruction(state: RoomState): void {
 
     let candidates: Coord[] = [];
     if (type === "extension") {
-      candidates = findExtensionPositions(terrain, occupied, spawn.pos, missing, forbidden);
+      candidates = findExtensionPositions(terrain, occupied, spawn.pos, missing, forbidden, accessible);
     } else if (type === "tower") {
       if (!controller) continue;
-      const position = findTowerPosition(terrain, occupied, spawn.pos, controller.pos);
+      const position = findTowerPosition(terrain, occupied, spawn.pos, controller.pos, forbidden, accessible);
       if (position) candidates = [position];
     } else {
-      const position = findStoragePosition(terrain, occupied, spawn.pos);
+      const position = findStoragePosition(terrain, occupied, spawn.pos, forbidden, accessible);
       if (position) candidates = [position];
     }
 

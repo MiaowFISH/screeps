@@ -1,6 +1,23 @@
 import { describe, expect, it } from "vitest";
 
-import { pickRepairTarget } from "../src/room/tower";
+import { TOWER_REPAIR_MIN_ENERGY, chooseTowerAction, pickRepairTarget } from "../src/room/tower";
+
+describe("chooseTowerAction", () => {
+  it("always attacks when a hostile exists", () => {
+    expect(chooseTowerAction(0, true, true)).toBe("attack");
+    expect(chooseTowerAction(1000, true, false)).toBe("attack");
+  });
+
+  it("repairs only at or above the energy floor", () => {
+    expect(chooseTowerAction(TOWER_REPAIR_MIN_ENERGY - 1, false, true)).toBe("idle");
+    expect(chooseTowerAction(TOWER_REPAIR_MIN_ENERGY, false, true)).toBe("repair");
+    expect(chooseTowerAction(1000, false, true)).toBe("repair");
+  });
+
+  it("idles without a repair target", () => {
+    expect(chooseTowerAction(1000, false, false)).toBe("idle");
+  });
+});
 
 describe("pickRepairTarget", () => {
   it("picks the structure with the lowest hits ratio", () => {
