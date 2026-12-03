@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { isWorking } from "../src/role/energy";
-import { pickHarvesterSource } from "../src/role/harvester";
+import { pickHarvesterSource, run } from "../src/role/harvester";
+import type { RoomState } from "../src/room/roomState";
 
 describe("isWorking", () => {
   it("does not start working with partial energy", () => {
@@ -51,5 +52,41 @@ describe("pickHarvesterSource", () => {
 
   it("returns undefined when no source satisfies the requirements", () => {
     expect(pickHarvesterSource([{ id: "empty", work: 0, energy: 0, range: 1, openSpots: 0 }], { requireEnergy: true, requireOpenSpot: true })).toBeUndefined();
+  });
+});
+
+function makeCreep() {
+  const controller = { ticksToDowngrade: 100_000 };
+  const creep = {
+    memory: { working: true } as CreepMemory,
+    store: { [RESOURCE_ENERGY]: 50, getFreeCapacity: () => 0 },
+    pos: { getRangeTo: () => 1 },
+    build: vi.fn<() => number>(() => OK),
+    upgradeController: vi.fn<() => number>(() => OK),
+    say: () => {},
+    room: { controller },
+  };
+  return { creep, controller };
+}
+
+describe("harvester fallback", () => {
+  it("builds before upgrading when a construction site exists", () => {
+    const { creep } = makeCreep();
+    const site = { id: "site", structureType: STRUCTURE_ROAD, pos: { x: 5, y: 5 }, progress: 0, progressTotal: 100 };
+    const state = { room: creep.room, structures: [], constructionSites: [site], sources: [], spawns: [] } as unknown as RoomState;
+
+    run(creep as unknown as Creep, state);
+
+    expect(creep.build).toHaveBeenCalledWith(site);
+    expect(creep.upgradeController).not.toHaveBeenCalled();
+  });
+
+  it("upgrades the controller when there is nothing to deliver to or build", () => {
+    const { creep, controller } = makeCreep();
+    const state = { room: creep.room, structures: [], constructionSites: [], sources: [], spawns: [] } as unknown as RoomState;
+
+    run(creep as unknown as Creep, state);
+
+    expect(creep.upgradeController).toHaveBeenCalledWith(controller);
   });
 });

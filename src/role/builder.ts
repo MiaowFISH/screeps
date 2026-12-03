@@ -1,7 +1,7 @@
 import { blueprintRoadKeys } from "../room/blueprints.js";
 import { pickBuildTargetId } from "../room/build.js";
-import { controllerNeedsTopUp } from "../room/controller.js";
 import { shouldWaitForEnergy } from "../room/energy.js";
+import { repairDamagedStructure } from "../room/maintenance.js";
 import { chooseMiningSource, harvestAtSpot } from "../room/mining.js";
 import { collectBlockingStructureKeys, collectCountedMemories, findBlockingStructures, type RoomState } from "../room/roomState.js";
 import { pickStandSpot } from "../room/standing.js";
@@ -76,8 +76,8 @@ function buildAtStand(creep: Creep, target: ConstructionSite, state: RoomState):
   moveCreepTo(creep, new RoomPosition(spot.x, spot.y, creep.room.name), { range: 0, visualizePathStyle: { stroke: "#ffffff" } });
 }
 
-/** 建造优先，没有工地时升级 controller；直到能量耗尽。 */
-function buildOrUpgrade(creep: Creep, state: RoomState): void {
+/** 建造优先；没有工地时先维修受损道路/容器/建筑，没有可修目标再持续升级 controller。 */
+function buildRepairOrUpgrade(creep: Creep, state: RoomState): void {
   const targetId = pickBuildTargetId(state.constructionSites, { sources: state.sources, spawns: state.spawns });
   const target = targetId ? state.constructionSites.find((site) => site.id === targetId) : undefined;
 
@@ -86,8 +86,10 @@ function buildOrUpgrade(creep: Creep, state: RoomState): void {
     return;
   }
 
+  if (repairDamagedStructure(creep, state)) return;
+
   const controller = creep.room.controller;
-  if (!controller || !controllerNeedsTopUp(controller)) return;
+  if (!controller) return;
   if (creep.upgradeController(controller) == ERR_NOT_IN_RANGE) {
     moveCreepTo(creep, controller, { range: 1, visualizePathStyle: { stroke: "#ffffff" } });
   }
@@ -111,7 +113,7 @@ export const run = (creep: Creep, state: RoomState): void => {
   if (building) {
     delete creep.memory.miningSpot;
     delete creep.memory.energyWaitTicks;
-    buildOrUpgrade(creep, state);
+    buildRepairOrUpgrade(creep, state);
     return;
   }
 
@@ -170,7 +172,7 @@ export const run = (creep: Creep, state: RoomState): void => {
     // 空 source 不浪费行程：身上还有能量就直接去建造/升级。
     if (creep.store[RESOURCE_ENERGY] > 0) {
       creep.memory.building = true;
-      buildOrUpgrade(creep, state);
+      buildRepairOrUpgrade(creep, state);
     }
     return;
   }

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
-import { ROOM_BLUEPRINTS } from "../src/room/blueprints";
+import { ROOM_BLUEPRINTS, type RoomBlueprint } from "../src/room/blueprints";
 import { planConstruction } from "../src/room/build";
 import { diamondLattice } from "../src/room/layout";
 import type { RoomState } from "../src/room/roomState";
@@ -97,6 +97,44 @@ function pavedLattice(): FakeStructure[] {
     }
   }
   return cells.map((cell) => structure(STRUCTURE_ROAD, cell.x, cell.y));
+}
+
+function blueprintData(): RoomBlueprint {
+  const blueprint = ROOM_BLUEPRINTS.E28S57;
+  if (!blueprint) throw new Error("missing E28S57 blueprint");
+  return blueprint;
+}
+
+/** 蓝图内全部 extension + road 的已建成结构；id 前缀用于隔离各测试的签名缓存。 */
+function blueprintStructures(idPrefix: string, extra: FakeStructure[] = []): FakeStructure[] {
+  const blueprint = blueprintData();
+  return [
+    ...blueprint.extensions.map((point, index) => structure(STRUCTURE_EXTENSION, point.x, point.y, `${idPrefix}-ext-${index}`)),
+    ...blueprint.roads.map((point, index) => structure(STRUCTURE_ROAD, point.x, point.y, `${idPrefix}-road-${index}`)),
+    ...extra,
+  ];
+}
+
+/** 蓝图外的填充 road：只用于让每个测试的结构数量唯一，避免房间级签名缓存串场。 */
+function fillerRoads(idPrefix: string, count: number): FakeStructure[] {
+  const roads: FakeStructure[] = [];
+  for (let index = 0; index < count; index += 1) {
+    roads.push(structure(STRUCTURE_ROAD, 1 + index, 1, `${idPrefix}-filler-${index}`));
+  }
+  return roads;
+}
+
+/** 蓝图房：spawn/source 与蓝图一致，controller 仍用 makeRoom 默认的 (20,20)。 */
+function blueprintState(room: FakeRoom, structures: FakeStructure[], sites: FakeSite[] = []): RoomState {
+  const blueprint = blueprintData();
+  const state = makeState(room, structures, sites);
+  state.spawns = [{ id: "spawn-a", pos: position(blueprint.spawn.x, blueprint.spawn.y) } as unknown as StructureSpawn];
+  state.sources = blueprint.sources.map((point, index) => ({ id: `source-${index}`, pos: position(point.x, point.y) }) as unknown as Source);
+  return state;
+}
+
+function createdTypes(room: FakeRoom): string[] {
+  return room.createConstructionSite.mock.calls.map((call) => call[2]);
 }
 
 beforeEach(() => {
@@ -293,6 +331,8 @@ describe("planConstruction 蓝图 road 掉落后补建", () => {
     const extensions = blueprint.extensions.map((point, index) => structure(STRUCTURE_EXTENSION, point.x, point.y, `decay-ext-${index}`));
     const roads = blueprint.roads.map((point, index) => structure(STRUCTURE_ROAD, point.x, point.y, `decay-road-${index}`));
     const room = makeRoom("E28S57", [...extensions, ...roads]);
+    // RCL2 无 tower/storage 目标，把断言限定在蓝图行为本身。
+    room.controller.level = 2;
     const intact = makeState(room, [...extensions, ...roads]);
     intact.roads = roads as unknown as StructureRoad[];
 
@@ -322,6 +362,8 @@ describe("planConstruction 蓝图模式输入未变时跳过重复扫描", () =>
     ];
     const sites: FakeSite[] = [];
     const room = makeRoom("E28S57", structures);
+    // RCL2 没有 tower/storage 目标：本测试只验证蓝图签名缓存。
+    room.controller.level = 2;
     const state = makeState(room, structures, sites);
     const findSpy = vi.spyOn(room, "find");
 
@@ -340,5 +382,118 @@ describe("planConstruction 蓝图模式输入未变时跳过重复扫描", () =>
 
     expect(findSpy.mock.calls.length).toBeGreaterThan(scansAfterFirst);
     expect(stray.remove).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("planConstruction 蓝图完成后的 tower/storage 维护", () => {
+  it("蓝图 extension+road 全部建成后，RCL3 规划 tower 工地", () => {
+    const structures = blueprintStructures("bp3");
+    const room = makeRoom("E28S57", structures);
+    room.controller.level = 3;
+    const state = blueprintState(room, structures);
+
+    planConstruction(state);
+
+    expect(createdTypes(room)).toEqual([STRUCTURE_TOWER]);
+  });
+
+  it("RCL2 蓝图完成后不规划任何工地", () => {
+    const structures = blueprintStructures("bp2");
+    const room = makeRoom("E28S57", structures);
+    room.controller.level = 2;
+    const state = blueprintState(room, structures);
+
+    planConstruction(state);
+
+    expect(room.createConstructionSite).not.toHaveBeenCalled();
+  });
+
+  it("RCL4 已有 tower 时按 STORAGE_TARGETS 规划 storage 工地", () => {
+    const tower = structure(STRUCTURE_TOWER, 22, 25, "bp4-tower");
+    const structures = blueprintStructures("bp4", [tower]);
+    const room = makeRoom("E28S57", structures);
+    room.controller.level = 4;
+    const state = blueprintState(room, structures);
+
+    planConstruction(state);
+
+    expect(createdTypes(room)).toEqual([STRUCTURE_STORAGE]);
+  });
+
+  it("蓝图仍有工地待建时不规划 tower", () => {
+    const blueprint = blueprintData();
+    const unfinished = blueprint.roads.slice(2);
+    const missing = blueprint.roads[0];
+    const missingLater = blueprint.roads[1];
+    // 缺 2 条蓝图 road：一条已有工地，另一条仍待建 → 本 tick 只能继续蓝图动作。
+    const structures = [
+      ...blueprint.extensions.map((point, index) => structure(STRUCTURE_EXTENSION, point.x, point.y, `bpbusy-ext-${index}`)),
+      ...unfinished.map((point, index) => structure(STRUCTURE_ROAD, point.x, point.y, `bpbusy-road-${index}`)),
+      ...fillerRoads("bpbusy", 4),
+    ];
+    const sites = [site(STRUCTURE_ROAD, missing.x, missing.y, "bpbusy-site")];
+    const room = makeRoom("E28S57", structures);
+    room.controller.level = 3;
+    const state = blueprintState(room, structures, sites);
+
+    planConstruction(state);
+
+    expect(createdTypes(room)).toEqual([STRUCTURE_ROAD]);
+    expect(room.createConstructionSite).toHaveBeenCalledWith(missingLater.x, missingLater.y, STRUCTURE_ROAD);
+    expect(createdTypes(room)).not.toContain(STRUCTURE_TOWER);
+  });
+
+  it("蓝图外的 extension 工地仍由蓝图清理", () => {
+    const structures = blueprintStructures("bpstray", fillerRoads("bpstray", 5));
+    const stray = site(STRUCTURE_EXTENSION, 40, 40, "bpstray-stray");
+    const room = makeRoom("E28S57", structures);
+    room.controller.level = 3;
+    const state = blueprintState(room, structures, [stray]);
+
+    planConstruction(state);
+
+    expect(stray.remove).toHaveBeenCalledTimes(1);
+    expect(room.createConstructionSite).not.toHaveBeenCalled();
+  });
+
+  it("蓝图施工完成后下一 tick 由通用规划器补 tower", () => {
+    const blueprint = blueprintData();
+    const missingRoad = blueprint.roads[0];
+    const structures = blueprintStructures("bptrans").filter((item) => item.pos.x !== missingRoad.x || item.pos.y !== missingRoad.y);
+    const sites: FakeSite[] = [];
+    const room = makeRoom("E28S57", structures);
+    room.controller.level = 3;
+    const state = blueprintState(room, structures, sites);
+
+    planConstruction(state);
+    expect(createdTypes(room)).toEqual([STRUCTURE_ROAD]);
+
+    // 引擎下一 tick 才会出现工地：手工补进快照，蓝图此时应为 none。
+    const created = room.createConstructionSite.mock.calls[0];
+    if (!created) throw new Error("missing blueprint road site");
+    sites.push(site(STRUCTURE_ROAD, created[0], created[1], "bptrans-site"));
+
+    planConstruction(state);
+
+    expect(createdTypes(room)).toEqual([STRUCTURE_ROAD, STRUCTURE_TOWER]);
+  });
+
+  it("蓝图 none 签名命中缓存时仍执行 tower 维护", () => {
+    const tower = structure(STRUCTURE_TOWER, 22, 25, "bpcache-tower");
+    const structures = blueprintStructures("bpcache", [tower, ...fillerRoads("bpcache", 4)]);
+    const room = makeRoom("E28S57", structures);
+    room.controller.level = 3;
+    const state = blueprintState(room, structures);
+
+    // 蓝图完成且已有 tower：缓存蓝图 “none”，通用规划器无待办。
+    planConstruction(state);
+    expect(room.createConstructionSite).not.toHaveBeenCalled();
+
+    // 拆 tower、补一个非蓝图结构（数量不变）：蓝图签名命中缓存，但 tower 目标重新缺失。
+    structures[structures.indexOf(tower)] = structure("constructedWall", 15, 15, "bpcache-wall");
+
+    planConstruction(state);
+
+    expect(createdTypes(room)).toEqual([STRUCTURE_TOWER]);
   });
 });

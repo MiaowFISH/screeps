@@ -95,8 +95,8 @@ function isMiningSpotClaim(memory: CreepMemory, sourceId: string): boolean {
   if (!spot || spot.sourceId !== sourceId) return false;
   // harvester 的 sourceId 是固定目标；builder/upgrader 只依赖 spot.sourceId。
   if (memory.sourceId !== undefined && memory.sourceId !== sourceId) return false;
-  // 投递/建造/升级模式不再占矿位。
-  if (memory.working === true || memory.building === true || memory.upgrading === true) return false;
+  // 投递/建造模式不再占矿位。
+  if (memory.working === true || memory.building === true) return false;
   return true;
 }
 

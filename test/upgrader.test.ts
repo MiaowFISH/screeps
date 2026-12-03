@@ -4,44 +4,62 @@ import { run } from "../src/role/upgrader";
 import type { RoomState } from "../src/room/roomState";
 
 /**
- * 只桩掉 withdrawEnergy 路径实际用到的字段，不 mock 整个 Creep/RoomState。
+ * 只桩掉 role 路径实际用到的字段，不 mock 整个 Creep/RoomState。
  */
-function setup() {
-  const pile = { structureType: STRUCTURE_EXTENSION, store: { getUsedCapacity: () => 50 } };
+function makeCreep(energy: number, options: { withdraw?: () => number } = {}) {
+  let carried = energy;
+  const store = {
+    get [RESOURCE_ENERGY]() {
+      return carried;
+    },
+    getFreeCapacity: () => 50 - carried,
+  };
+  const controller = { ticksToDowngrade: 100_000 };
   const creep = {
     memory: {} as CreepMemory,
-    store: { [RESOURCE_ENERGY]: 0, getFreeCapacity: () => 50 },
-    pos: { findClosestByRange: (targets: unknown[]) => targets[0], getRangeTo: () => 1 },
-    withdraw: () => 0, // OK
+    store,
+    pos: { getRangeTo: () => 1 },
+    withdraw: vi.fn<() => number>(() => {
+      const result = options.withdraw ? options.withdraw() : OK;
+      if (result === OK) carried = 50;
+      return result;
+    }),
+    upgradeController: vi.fn<() => number>(() => OK),
     say: () => {},
-    room: { energyAvailable: 550, controller: { ticksToDowngrade: 3000 } },
+    room: { energyAvailable: 550, controller },
   };
-  return { creep, state: { room: creep.room, structures: [pile], containers: [] } as unknown as RoomState };
+  return { creep, controller };
+}
+
+function makeState(room: unknown, extra: Partial<RoomState> = {}): RoomState {
+  const extension = { structureType: STRUCTURE_EXTENSION, store: { getUsedCapacity: () => 50 } };
+  return { room, structures: [extension], containers: [], ...extra } as unknown as RoomState;
 }
 
 describe("upgrader run", () => {
-  it("enters upgrading after withdrawing from an extension", () => {
-    const { creep, state } = setup();
-    run(creep as unknown as Creep, state);
-    expect(creep.memory.upgrading).toBe(true);
+  it("keeps upgrading whenever it carries energy, even far from downgrade", () => {
+    const { creep, controller } = makeCreep(50);
+    run(creep as unknown as Creep, makeState(creep.room));
+
+    expect(creep.upgradeController).toHaveBeenCalledWith(controller);
+    expect(creep.withdraw).not.toHaveBeenCalled();
   });
 
-  it("fills storage instead of upgrading when the controller is safe", () => {
-    const storage = { structureType: STRUCTURE_STORAGE, store: { getFreeCapacity: () => 1000 } };
-    const creep = {
-      memory: {} as CreepMemory,
-      store: { [RESOURCE_ENERGY]: 50, getFreeCapacity: () => 0 },
-      pos: { getRangeTo: () => 1 },
-      transfer: vi.fn<() => number>(() => OK),
-      say: () => {},
-      room: { energyAvailable: 550, controller: { ticksToDowngrade: 10000 } },
-    };
-    const state = { room: creep.room, structures: [storage], constructionSites: [] } as unknown as RoomState;
+  it("withdraws surplus energy and upgrades in the same tick", () => {
+    const { creep } = makeCreep(0);
+    run(creep as unknown as Creep, makeState(creep.room));
+
+    expect(creep.withdraw).toHaveBeenCalledWith(expect.anything(), RESOURCE_ENERGY, 50);
+    expect(creep.upgradeController).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not withdraw energy below the spawn reserve and idles", () => {
+    const { creep } = makeCreep(0);
+    const state = makeState({ ...creep.room, energyAvailable: 350 }, { spawnReserve: 350 });
 
     run(creep as unknown as Creep, state);
 
-    expect(creep.transfer).toHaveBeenCalledWith(storage, RESOURCE_ENERGY);
-    expect(creep.memory.working).toBe(true);
-    expect(creep.memory.upgrading).toBeUndefined();
+    expect(creep.withdraw).not.toHaveBeenCalled();
+    expect(creep.upgradeController).not.toHaveBeenCalled();
   });
 });

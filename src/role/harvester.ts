@@ -1,9 +1,7 @@
 import { pickBuildTargetId } from "../room/build.js";
-import { controllerNeedsTopUp } from "../room/controller.js";
 import { harvestAtSpot, miningSpots } from "../room/mining.js";
 import { collectBlockingStructureKeys, collectCountedMemories, findBlockingStructures, type RoomState } from "../room/roomState.js";
 import { countSourceWork } from "../room/spawn.js";
-
 import { collectBlockingConstructionSiteKeys, findStaticBlockerKeys, moveCreepTo } from "../utils/path.js";
 import { deliverEnergy, isWorking, pickupLooseEnergy } from "./energy.js";
 
@@ -82,7 +80,7 @@ function findBestSource(creep: Creep, state: RoomState, options: HarvesterSource
 
 /**
  * Harvester role - Collects energy from sources and delivers to spawn/extensions/towers
- * When energy storage is full, performs backup tasks (building or upgrading)
+ * When energy storage is full, builds first and otherwise upgrades the controller
  * @param creep
  * @param state 本房间本 tick 的共享快照
  */
@@ -149,9 +147,9 @@ export const run = (creep: Creep, state: RoomState): void => {
         }
       }
 
-      // Priority 3: 仅在控制器接近降级时充能，平时待命不消耗能量。
+      // Priority 3: 没有工地时把剩余能量持续投入控制器，直到能量为 0。
       const controller = creep.room.controller;
-      if (controller && controllerNeedsTopUp(controller)) {
+      if (controller) {
         creep.say("⚡ upgrade");
         if (creep.upgradeController(controller) == ERR_NOT_IN_RANGE) {
           moveCreepTo(creep, controller, { range: 1, visualizePathStyle: { stroke: "#00ff00" } });

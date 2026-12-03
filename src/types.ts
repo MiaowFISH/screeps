@@ -72,7 +72,6 @@ declare global {
     room?: string;
     building?: boolean;
     working?: boolean;
-    upgrading?: boolean;
     sourceId?: string; // ID of the assigned energy source for harvesters
     /** harvester 的 WORK 部件数；用于按 WORK 负载平衡 source，旧 creep 缺省按 1 计。 */
     workParts?: number;
