@@ -32,23 +32,53 @@ export function creepTileCost(fatigue: number): number {
   return fatigue > 0 ? CREEP_MOVING_TILE_COST : CREEP_IDLE_TILE_COST;
 }
 
-/** body 中 MOVE 部件数量；同时支持 BodyPartConstant[] 与 creep.body（对象数组）；没有 MOVE 时返回 0。 */
-export function countMoveParts(body: ReadonlyArray<BodyPartConstant | { type: string }>): number {
-  let count = 0;
+/**
+ * 未建成工地的移动惩罚：工地未建成前 creep 可以站上去（引擎不阻挡），
+ * 因此绝不能设 255；只加很小的成本避免 creep 习惯性穿过工地。
+ */
+export const CONSTRUCTION_SITE_PENALTY = 2;
+
+/** body 部件计数：MOVE 数决定每 tick 的疲劳恢复，非 MOVE 数决定每格疲劳。 */
+export interface BodyPartCounts {
+  moveParts: number;
+  nonMoveParts: number;
+}
+
+/** 一次遍历得到 MOVE 与非 MOVE 部件数；同时支持 BodyPartConstant[] 与 creep.body（对象数组）。 */
+export function countBodyParts(body: ReadonlyArray<BodyPartConstant | { type: string }>): BodyPartCounts {
+  let moveParts = 0;
   for (const part of body) {
     const type = typeof part === "string" ? part : part.type;
-    if (type === "move") count += 1;
+    if (type === "move") moveParts += 1;
   }
-  return count;
+  return { moveParts, nonMoveParts: body.length - moveParts };
+}
+
+/** body 中 MOVE 部件数量；没有 MOVE 时返回 0。 */
+export function countMoveParts(body: ReadonlyArray<BodyPartConstant | { type: string }>): number {
+  return countBodyParts(body).moveParts;
+}
+
+/** body 中非 MOVE 部件数量；每格疲劳只由非 MOVE 部件产生（与 cargo 无关）。 */
+export function countNonMoveParts(body: ReadonlyArray<BodyPartConstant | { type: string }>): number {
+  return countBodyParts(body).nonMoveParts;
 }
 
 /**
- * 单格耗时（tick × 2m，整数缩放以保留 PathFinder 的整数成本）。
- * 整体缩放不改变路径总耗时的排序，但能让不同 body 的矩阵互相比较：
- * m 越大，平原/道路越接近 1 tick，沼泽仍受 10 点疲劳拖累。
+ * 单格耗时，按 2m 整数缩放以保留 PathFinder 的整数成本：
+ * ticks = ceil(fatigue(terrain) * 非MOVE部件数 / (2 * MOVE部件数))，cost = ticks * 2m。
+ * 每 tick 每个 MOVE 部件恢复 2 点疲劳；按 ceil 计 tick 后，road/plain/swamp 的相对耗时
+ * 与真实疲劳一致（旧模型 max(2m, fatigue) 会低估多非 MOVE 部件的沼泽/平原耗时）。
+ * 缩放不改变同一 body 内路径总耗时的排序；`nonMoveParts` 缺省为 1，兼容只传 moveParts 的旧调用。
  */
-export function tileTimeCost(moveParts: number, kind: TerrainKind): number {
-  return Math.max(2 * Math.max(0, moveParts), TILE_FATIGUE[kind]);
+export function tileTimeCost(moveParts: number, kind: TerrainKind, nonMoveParts = 1): number {
+  const moves = Math.max(0, moveParts);
+  const nonMoves = Math.max(0, nonMoveParts);
+  // 没有 MOVE 的 body 无法移动，仍返回有限的疲劳值，避免矩阵出现 0/NaN。
+  if (moves === 0) return TILE_FATIGUE[kind] * Math.max(1, nonMoves);
+  const scale = 2 * moves;
+  const ticks = Math.max(1, Math.ceil((TILE_FATIGUE[kind] * nonMoves) / scale));
+  return ticks * scale;
 }
 
 /**
@@ -59,9 +89,9 @@ export function tileTimeCost(moveParts: number, kind: TerrainKind): number {
 export const ROAD_TIE_BREAK_DISCOUNT = 1;
 
 /** 移动矩阵单格成本；只有 road 应用 tie-break 优惠，真实耗时查询仍用 tileTimeCost。 */
-export function movementTileCost(moveParts: number, kind: TerrainKind): number {
-  if (kind !== "road") return tileTimeCost(moveParts, kind);
-  return Math.max(1, tileTimeCost(moveParts, "road") - ROAD_TIE_BREAK_DISCOUNT);
+export function movementTileCost(moveParts: number, kind: TerrainKind, nonMoveParts = 1): number {
+  if (kind !== "road") return tileTimeCost(moveParts, kind, nonMoveParts);
+  return Math.max(1, tileTimeCost(moveParts, "road", nonMoveParts) - ROAD_TIE_BREAK_DISCOUNT);
 }
 
 /** 路径耗时；调用方决定是否包含起点（PathFinder 的 cost 不包含起点）。 */
@@ -308,6 +338,35 @@ export function findStaticBlockerKeys(room: Room): ReadonlySet<string> {
   return keys;
 }
 
+const terrainMaskCache = new Map<string, Uint8Array>();
+
+/**
+ * 房间地形 mask（50×50 行优先）；地形永不变化，按房间永久缓存。
+ * 移动矩阵与建造快照共用同一份读取结果，不再每 tick 逐格调用 room.getTerrain()。
+ */
+export function findTerrainMasks(room: Room): Uint8Array {
+  const cached = terrainMaskCache.get(room.name);
+  if (cached) return cached;
+  const masks = new Uint8Array(50 * 50);
+  const terrain = room.getTerrain();
+  for (let y = 0; y <= 49; y += 1) {
+    for (let x = 0; x <= 49; x += 1) masks[y * 50 + x] = terrain.get(x, y);
+  }
+  terrainMaskCache.set(room.name, masks);
+  return masks;
+}
+
+const blockingSiteCache = new Map<string, { tick: number; keys: ReadonlySet<string> }>();
+
+/** 每 tick 每房只收集一次“建成后会阻挡”的工地坐标，供移动矩阵加惩罚与站位判断复用。 */
+function findBlockingConstructionSiteKeys(room: Room): ReadonlySet<string> {
+  const cached = blockingSiteCache.get(room.name);
+  if (cached && cached.tick === Game.time) return cached.keys;
+  const keys = collectBlockingConstructionSiteKeys(room.find(FIND_CONSTRUCTION_SITES));
+  blockingSiteCache.set(room.name, { tick: Game.time, keys });
+  return keys;
+}
+
 const movementMatrixCache = new Map<string, { tick: number; matrix: CostMatrix }>();
 const movementPathCache = new Map<string, CachedPath>();
 let movementCachesTick = -1;
@@ -325,32 +384,31 @@ function resetMovementCachesIfNewTick(tick: number): void {
 }
 
 /**
- * creep 专用移动成本矩阵：
- * - 已建成 road 在真实耗时基础上减 1（`movementTileCost`），仅作同耗时 tie-break；
- *   plain = 2，swamp = 10（按 body 的 MOVE 数缩放到 max(2m, fatigue)）；
+ * 共享移动成本矩阵（每房 / 每 body / 每 tick 只建一次）：
+ * - 地形成本 = `movementTileCost(moveParts, kind, nonMoveParts)`：按真实疲劳 ceil 到 tick，
+ *   再乘 2m 缩放；已建成 road 在真实耗时上减 1，仅作同耗时 tie-break；
  * - 所有阻挡结构（含墙，物理上仍不可穿）与 source/controller/mineral 设 255；
- * - 工地按建成后的结构判断：road/container/rampart/extractor 工地可走，其它工地 255；
- * - 已建成 road 降疲劳，road 工地按所在地形计费；
- * - 传入 self 时，其它 creep 进入矩阵：按 fatigue 使用 0/1 的低成本，永不设 255。
- *   引擎在同一 tick 结算移动，leader 只检查目标格下一 tick 是否仍被占据；
- *   对向移动的 creep 可以交换位置，fatigue=0 也不代表下一 tick 不动，因此不能硬挡。
+ * - 工地未建成前可走：建成后会阻挡的工地只加 `CONSTRUCTION_SITE_PENALTY`，绝不设 255，
+ *   否则 creep 站在工地上时 PathFinder 从 255 格出发会直接找不到路；
+ * - 所有 creep（含自己）按 fatigue 使用 0/1 的低成本，永不设 255。A* 不计算起点成本，
+ *   所以同一矩阵可以在同房同 body 的所有 creep 之间共享，不需要按 self 复制。
  */
-export function buildMovementMatrix(room: Room, moveParts: number, self?: Creep): CostMatrix {
+export function buildMovementMatrix(room: Room, moveParts: number, nonMoveParts = 1): CostMatrix {
   resetMovementCachesIfNewTick(Game.time);
-  const cacheKey = `${room.name}:${moveParts}:${self?.id ?? ""}`;
+  const cacheKey = `${room.name}:${moveParts}:${nonMoveParts}`;
   const cached = movementMatrixCache.get(cacheKey);
   if (cached && cached.tick === Game.time) return cached.matrix;
 
   const matrix = new PathFinder.CostMatrix();
-  const terrain = room.getTerrain();
+  const masks = findTerrainMasks(room);
   const roads = findBuiltRoadKeys(room);
-  const roadCost = movementTileCost(moveParts, "road");
-  const plainCost = movementTileCost(moveParts, "plain");
-  const swampCost = movementTileCost(moveParts, "swamp");
+  const roadCost = movementTileCost(moveParts, "road", nonMoveParts);
+  const plainCost = movementTileCost(moveParts, "plain", nonMoveParts);
+  const swampCost = movementTileCost(moveParts, "swamp", nonMoveParts);
 
   for (let y = 0; y <= 49; y += 1) {
     for (let x = 0; x <= 49; x += 1) {
-      const mask = terrain.get(x, y);
+      const mask = masks[y * 50 + x];
       let cost: number;
       if (mask & TERRAIN_MASK_WALL) cost = 255;
       else if (roads.has(`${x},${y}`)) cost = roadCost;
@@ -363,23 +421,22 @@ export function buildMovementMatrix(room: Room, moveParts: number, self?: Creep)
   for (const structure of findBlockingStructures(room)) {
     matrix.set(structure.pos.x, structure.pos.y, 255);
   }
-  // 工地按建成后的结构判断：road/container/rampart/extractor 可走，其余仍设 255。
-  for (const key of collectBlockingConstructionSiteKeys(room.find(FIND_CONSTRUCTION_SITES))) {
+  // 工地未建成前始终可走：只加小惩罚，墙格保持 255。
+  for (const key of findBlockingConstructionSiteKeys(room)) {
     const [x, y] = key.split(",").map(Number);
-    matrix.set(x, y, 255);
+    const base = matrix.get(x, y);
+    if (base < 255) matrix.set(x, y, base + CONSTRUCTION_SITE_PENALTY);
   }
   for (const key of findStaticBlockerKeys(room)) {
     const [x, y] = key.split(",").map(Number);
     matrix.set(x, y, 255);
   }
 
-  if (self) {
-    for (const creep of Object.values(Game.creeps)) {
-      if (creep.id === self.id || creep.room.name !== room.name) continue;
-      const cost = creepTileCost(creep.fatigue);
-      // 不覆盖 255：墙和不可站立格永远不是可绕行的。
-      if (matrix.get(creep.pos.x, creep.pos.y) < 255) matrix.set(creep.pos.x, creep.pos.y, cost);
-    }
+  for (const creep of Object.values(Game.creeps)) {
+    if (creep.room.name !== room.name) continue;
+    const cost = creepTileCost(creep.fatigue);
+    // 不覆盖 255：墙和不可站立格永远不是可绕行的。
+    if (matrix.get(creep.pos.x, creep.pos.y) < 255) matrix.set(creep.pos.x, creep.pos.y, cost);
   }
 
   movementMatrixCache.set(cacheKey, { tick: Game.time, matrix });
@@ -516,7 +573,8 @@ function findReusableMovementPath(creep: Creep, goalKey: string, range: number):
   }
 
   // 只检查实际经过的格；当前格不检查，目标格可能是 range 1 的工地/结构。
-  const matrix = buildMovementMatrix(creep.room, countMoveParts(creep.body), creep);
+  const { moveParts, nonMoveParts } = countBodyParts(creep.body);
+  const matrix = buildMovementMatrix(creep.room, moveParts, nonMoveParts);
   for (let index = 1; index < remainder.length; index += 1) {
     if (matrix.get(remainder[index].x, remainder[index].y) >= 255) {
       reusablePathCache.delete(creep.id);
@@ -527,34 +585,21 @@ function findReusableMovementPath(creep: Creep, goalKey: string, range: number):
 }
 
 function findMovementPath(creep: Creep, goal: RoomPosition, range: number): RoomPosition[] | undefined {
-  const moveParts = countMoveParts(creep.body);
-  const key = `${creep.room.name}|${creep.id}|${moveParts}|${creep.pos.x},${creep.pos.y}|${goal.x},${goal.y}|${range}`;
+  const { moveParts, nonMoveParts } = countBodyParts(creep.body);
+  const key = `${creep.room.name}|${creep.id}|${moveParts}|${nonMoveParts}|${creep.pos.x},${creep.pos.y}|${goal.x},${goal.y}|${range}`;
   const cached = movementPathCache.get(key);
   if (cached && cached.tick === Game.time) return cached.path;
 
-  const matrix = buildMovementMatrix(creep.room, moveParts, creep);
-  // 矩阵对 road 有 1 点 tie-break 优惠；拉直仍按真实耗时比较，避免优惠让实际更慢的捷径胜出。
-  const roads = findBuiltRoadKeys(creep.room);
-  const roadDiscount = tileTimeCost(moveParts, "road") - movementTileCost(moveParts, "road");
-  const actualCostAt = (point: PathPoint): number => {
-    const cost = matrix.get(point.x, point.y);
-    return roadDiscount > 0 && roads.has(`${point.x},${point.y}`) ? cost + roadDiscount : cost;
-  };
-  // 目标可能是 255 的工地格：range 1 让 PathFinder 停在相邻格，目标格本身不参与路径。
+  const matrix = buildMovementMatrix(creep.room, moveParts, nonMoveParts);
+  // 目标可能是 255 的墙/结构格：range 1 让 PathFinder 停在相邻格，目标格本身不参与路径。
+  // 不再对路径做视线拉直：PathFinder 的输出已经是 8 邻接连续路径，直接交给 moveByPath；
+  // 拉直是 O(n²) 级别的 DP，放在每 tick 的移动热路径上不值得（straightenPath 仍供布局使用）。
   const result = PathFinder.search(
     creep.pos,
     { pos: goal, range },
     { plainCost: 1, swampCost: 1, maxRooms: 1, roomCallback: (roomName) => (roomName === creep.room.name ? matrix : false) },
   );
-  const path =
-    result.incomplete || result.path.length === 0
-      ? undefined
-      : straightenPath(
-          [creep.pos, ...result.path],
-          (point) => matrix.get(point.x, point.y) < 255,
-          actualCostAt,
-          (x, y) => new RoomPosition(x, y, creep.room.name),
-        );
+  const path = result.incomplete || result.path.length === 0 ? undefined : [creep.pos, ...result.path];
 
   recordPath(path);
   movementPathCache.set(key, { tick: Game.time, path });
@@ -572,7 +617,8 @@ function isRoomPosition(target: RoomObject | RoomPosition): target is RoomPositi
  */
 function tryEscape(creep: Creep, stuck: StuckMemory, goal: RoomPosition): ScreepsReturnCode | undefined {
   if (stuck.ticks < STUCK_TICKS) return undefined;
-  const matrix = buildMovementMatrix(creep.room, countMoveParts(creep.body), creep);
+  const { moveParts, nonMoveParts } = countBodyParts(creep.body);
+  const matrix = buildMovementMatrix(creep.room, moveParts, nonMoveParts);
   const occupied = new Set<string>();
   for (const other of Object.values(Game.creeps)) {
     if (other.id !== creep.id && other.room.name === creep.room.name) occupied.add(`${other.pos.x},${other.pos.y}`);
@@ -597,8 +643,8 @@ function tryEscape(creep: Creep, stuck: StuckMemory, goal: RoomPosition): Screep
 }
 
 /**
- * 统一移动入口：PathFinder（body 耗时矩阵 + creep 占位）→ 视线拉直 → moveByPath。
- * 保留调用方显式 range（source/controller/结构/工地一律 1），不使用常驻路径缓存。
+ * 统一移动入口：PathFinder（共享 body 耗时矩阵 + creep 占位）→ moveByPath。
+ * PathFinder 输出已是 8 邻接连续路径，不再每 tick 拉直；保留调用方显式 range。
  */
 export function moveCreepTo(creep: Creep, target: RoomObject | RoomPosition, options: MoveOptions = {}): ScreepsReturnCode {
   const range = options.range ?? 0;

@@ -1,6 +1,9 @@
 Object.assign(globalThis, {
   OK: 0,
   ERR_NOT_IN_RANGE: -9,
+  ERR_FULL: -8,
+  ERR_NOT_ENOUGH_RESOURCES: -6,
+  ERR_INVALID_TARGET: -7,
   WORK: "work",
   CARRY: "carry",
   MOVE: "move",
@@ -9,6 +12,10 @@ Object.assign(globalThis, {
   STRUCTURE_EXTENSION: "extension",
   STRUCTURE_TOWER: "tower",
   STRUCTURE_STORAGE: "storage",
+  STRUCTURE_CONTAINER: "container",
+  STRUCTURE_ROAD: "road",
+  STRUCTURE_WALL: "constructedWall",
+  STRUCTURE_RAMPART: "rampart",
   TERRAIN_MASK_WALL: 1,
   TERRAIN_MASK_SWAMP: 2,
 });

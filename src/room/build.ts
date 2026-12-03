@@ -1,4 +1,4 @@
-import { collectBlockingConstructionSiteKeys, collectRoadKeys, straightenPath } from "../utils/path.js";
+import { collectBlockingConstructionSiteKeys, collectRoadKeys, findTerrainMasks, straightenPath } from "../utils/path.js";
 import { nextBlueprintAction, ROOM_BLUEPRINTS, type BlueprintSite, type RoomBlueprint } from "./blueprints.js";
 import { buildLayoutKeySet, diamondLattice, isAdjacentToKeySet, isWithinDistance, mergeCorridorPaths, nodePairs, type LayoutPath } from "./layout.js";
 import { findBlockingStructures, type RoomState } from "./roomState.js";
@@ -318,9 +318,17 @@ export function findStoragePosition(
   return best;
 }
 
-/** 采集房间地形快照；只在确实需要放新工地时调用。 */
+const terrainSnapshotCache = new Map<string, TerrainSnapshot>();
+
+/**
+ * 采集房间地形快照；地形永不变化，按房间永久缓存（与 findTerrainMasks 共用一次读取）。
+ * 蓝图与程序化布局都会调用，缓存后每 tick 规划只剩 Set 查找。
+ */
 export function collectTerrainSnapshot(room: Room): TerrainSnapshot {
-  const terrain = room.getTerrain();
+  const cached = terrainSnapshotCache.get(room.name);
+  if (cached) return cached;
+
+  const masks = findTerrainMasks(room);
   const plain = new Set<string>();
   const swamp = new Set<string>();
   const wall = new Set<string>();
@@ -328,14 +336,16 @@ export function collectTerrainSnapshot(room: Room): TerrainSnapshot {
   for (let y = 1; y <= 48; y += 1) {
     for (let x = 1; x <= 48; x += 1) {
       const key = positionKey(x, y);
-      const mask = terrain.get(x, y);
+      const mask = masks[y * 50 + x];
       if (mask & TERRAIN_MASK_WALL) wall.add(key);
       else if (mask & TERRAIN_MASK_SWAMP) swamp.add(key);
       else plain.add(key);
     }
   }
 
-  return { plain, swamp, wall };
+  const snapshot: TerrainSnapshot = { plain, swamp, wall };
+  terrainSnapshotCache.set(room.name, snapshot);
+  return snapshot;
 }
 
 const TARGET_ORDER: readonly TargetType[] = ["extension", "tower", "storage"];
@@ -639,10 +649,27 @@ function collectAccessBlocked(state: RoomState): Set<string> {
 }
 
 /**
+ * 蓝图分支的跳过签名：结构数、己方工地数、RCL 任一变化才重新扫描/排序蓝图。
+ * 每 tick 最多一个动作；数量不变且上一轮没有动作时，重算必然还是 “none”。
+ */
+function blueprintPlanSignature(state: RoomState, blueprint: RoomBlueprint, mySiteCount: number): string {
+  const rcl = state.room.controller?.level ?? 0;
+  return `blueprint:${blueprint.rcl}:${rcl}:${state.structures.length}:${mySiteCount}`;
+}
+
+/**
  * 固定蓝图模式：每 tick 最多一个动作（清理一个旧工地，或创建一个蓝图工地）。
  * 蓝图优先于 manualLayout，因此同一房间接入蓝图后程序化布局/手动短路都不再影响它。
  */
 function planBlueprintConstruction(state: RoomState, blueprint: RoomBlueprint): void {
+  // 己方工地数直接来自本 tick 快照，避免再 find 一次 FIND_MY_CONSTRUCTION_SITES。
+  let mySiteCount = 0;
+  for (const site of state.constructionSites) {
+    if (site.my) mySiteCount += 1;
+  }
+  const signature = blueprintPlanSignature(state, blueprint, mySiteCount);
+  if (planSignatures.get(state.room.name) === signature) return;
+
   const terrain = collectTerrainSnapshot(state.room);
   const built = collectOccupied(state);
   const sites: BlueprintSite[] = state.constructionSites.map((site) => ({
@@ -651,8 +678,7 @@ function planBlueprintConstruction(state: RoomState, blueprint: RoomBlueprint): 
     x: site.pos.x,
     y: site.pos.y,
   }));
-  const siteCount = state.room.find(FIND_MY_CONSTRUCTION_SITES).length;
-  const action = nextBlueprintAction(blueprint, built, sites, terrain, siteCount);
+  const action = nextBlueprintAction(blueprint, built, sites, terrain, mySiteCount);
 
   if (action.kind === "remove") {
     const site = state.constructionSites.find((candidate) => candidate.id === action.siteId);
@@ -666,7 +692,11 @@ function planBlueprintConstruction(state: RoomState, blueprint: RoomBlueprint): 
 
   if (action.kind === "build") {
     tryCreate(state.room, [{ x: action.x, y: action.y }], action.structureType);
+    return;
   }
+
+  // 本 tick 没有任何动作：输入不变时不必重复扫描/排序蓝图。
+  planSignatures.set(state.room.name, signature);
 }
 
 /**

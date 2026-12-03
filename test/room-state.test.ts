@@ -63,8 +63,8 @@ describe("harvester source reservation across spawning", () => {
     // upper 只有 1 个站位且已被待孵化 harvester 占用，下一个应去 lower。
     expect(
       pickSource([
-        { id: "upper", cost: 2, capacity: 1, assigned },
-        { id: "lower", cost: 5, capacity: 3, assigned: 0 },
+        { id: "upper", cost: 2, capacity: 1, assigned, assignedWork: assigned, incomplete: false },
+        { id: "lower", cost: 5, capacity: 3, assigned: 0, assignedWork: 0, incomplete: false },
       ]),
     ).toBe("lower");
   });

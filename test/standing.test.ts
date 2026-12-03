@@ -64,6 +64,22 @@ describe("pickStandSpot", () => {
     expect(spot).not.toEqual({ x: 10, y: 11 });
   });
 
+  it("skips a stand tile already claimed by another builder this tick", () => {
+    const spot = pickStandSpot({
+      target: { x: 10, y: 10 },
+      terrain: plain,
+      blocked: new Set(),
+      roadKeys: new Set(),
+      plannedRoadKeys: new Set(),
+      occupied: new Set(),
+      claimed: new Set(["9,11"]),
+      creepPos: { x: 10, y: 12 },
+      mode: "build",
+    });
+
+    expect(spot).toEqual({ x: 10, y: 11 });
+  });
+
   it("waits away from roads, blueprint roads, construction sites and other creeps", () => {
     const target = { x: 10, y: 10 };
     const site = { pos: { x: 12, y: 10 } };

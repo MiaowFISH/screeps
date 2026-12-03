@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
+import { ROOM_BLUEPRINTS } from "../src/room/blueprints";
 import { planConstruction } from "../src/room/build";
 import { diamondLattice } from "../src/room/layout";
 import type { RoomState } from "../src/room/roomState";
@@ -14,6 +15,7 @@ interface FakeStructure {
 }
 
 interface FakeSite extends FakeStructure {
+  my: boolean;
   remove: () => number;
 }
 
@@ -38,7 +40,7 @@ function structure(structureType: string, x: number, y: number, id = `${structur
 }
 
 function site(structureType: string, x: number, y: number, id = `site-${structureType}-${x}-${y}`): FakeSite {
-  return { id, structureType, pos: position(x, y), remove: vi.fn<() => number>(() => OK) };
+  return { id, structureType, pos: position(x, y), my: true, remove: vi.fn<() => number>(() => OK) };
 }
 
 function makeRoom(name: string, structures: FakeStructure[], terrainGet: (x: number, y: number) => number = () => 0): FakeRoom {
@@ -65,6 +67,9 @@ function makeState(room: FakeRoom, structures: FakeStructure[], sites: FakeSite[
     hostiles: [],
     spawns: [{ id: "spawn-a", pos: position(10, 10) } as unknown as StructureSpawn],
     towers: [],
+    containers: [],
+    droppedEnergy: [],
+    tombstones: [],
     damagedStructures: [],
     spawningMemories: [],
   };
@@ -278,5 +283,37 @@ describe("planConstruction tower 工地清理", () => {
     planConstruction(state);
 
     expect(sites[0].remove).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("planConstruction 蓝图模式输入未变时跳过重复扫描", () => {
+  it("蓝图无动作时缓存签名，工地数量变化后重新扫描并清理", () => {
+    const blueprint = ROOM_BLUEPRINTS.E28S57;
+    if (!blueprint) throw new Error("missing E28S57 blueprint");
+    // 蓝图内所有格子都已建成：nextBlueprintAction 返回 none，规划应缓存签名。
+    const structures = [
+      ...blueprint.extensions.map((point, index) => structure(STRUCTURE_EXTENSION, point.x, point.y, `bp-ext-${index}`)),
+      ...blueprint.roads.map((point, index) => structure(STRUCTURE_ROAD, point.x, point.y, `bp-road-${index}`)),
+    ];
+    const sites: FakeSite[] = [];
+    const room = makeRoom("E28S57", structures);
+    const state = makeState(room, structures, sites);
+    const findSpy = vi.spyOn(room, "find");
+
+    planConstruction(state);
+    const scansAfterFirst = findSpy.mock.calls.length;
+    expect(scansAfterFirst).toBeGreaterThan(0);
+    expect(room.createConstructionSite).not.toHaveBeenCalled();
+
+    planConstruction(state);
+    expect(findSpy.mock.calls.length).toBe(scansAfterFirst);
+
+    // 出现蓝图外的己方工地：签名变化，必须重新扫描并清掉它。
+    const stray = site(STRUCTURE_EXTENSION, 40, 40, "stray");
+    sites.push(stray);
+    planConstruction(state);
+
+    expect(findSpy.mock.calls.length).toBeGreaterThan(scansAfterFirst);
+    expect(stray.remove).toHaveBeenCalledTimes(1);
   });
 });

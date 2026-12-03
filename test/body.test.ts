@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import { CreepRole } from "../src/types";
 import { getBodyCost, getCreepBody } from "../src/utils/body";
 
-const basicBody = ["work", "carry", "move"];
-const fullBody = ["work", "work", "work", "work", "carry", "carry", "carry", "carry", "move", "move", "move", "move"];
+const basicBody: BodyPartConstant[] = ["work", "carry", "move"];
+const fullBody: BodyPartConstant[] = ["work", "work", "work", "work", "carry", "carry", "carry", "carry", "move", "move", "move", "move"];
 
 describe("getBodyCost", () => {
   it("matches the engine body part costs", () => {

@@ -26,6 +26,8 @@ export interface StandSpotInput {
   plannedRoadKeys: ReadonlySet<string>;
   /** 其他 creep 当前占用的格。 */
   occupied: ReadonlySet<string>;
+  /** 本 tick 已被其他 builder/upgrader 认领的站位；同 tick 不重复占格。 */
+  claimed?: ReadonlySet<string>;
   creepPos: StandPoint;
   mode: StandMode;
   /** wait 模式用于避开任何工地 2 格内；build 模式不需要。 */
@@ -88,9 +90,9 @@ function pickNearest(points: readonly StandPoint[], from: StandPoint): StandPoin
 
 /**
  * 纯函数：为 builder 选择建造/等待站位。
- * build：工地 8 邻域，优先非 road（含蓝图 road）、优先未被占用，再按离 creep 最近、y/x。
- * wait：spawn 周围 2-4 格，理想格排除 road/蓝图 road、任何工地 2 格内、其他 creep；
- *       找不到时依次回退到非 road、任意可走格，避免卡死。
+ * build：工地 8 邻域，优先空闲的非 road（含蓝图 road）格、再空闲格、再非 road、最后任意格；
+ * wait：spawn 周围 2-4 格，理想格排除 road/蓝图 road、任何工地 2 格内、其他 creep 与本 tick 已认领站位；
+ *       找不到时依次回退到空闲格、非 road、任意可走格，避免卡死。
  */
 export function pickStandSpot(input: StandSpotInput): StandPoint | undefined {
   const points = candidatePoints(input);
@@ -100,14 +102,25 @@ export function pickStandSpot(input: StandSpotInput): StandPoint | undefined {
     const key = standKey(point.x, point.y);
     return input.roadKeys.has(key) || input.plannedRoadKeys.has(key);
   };
-  const isFree = (point: StandPoint): boolean => !input.occupied.has(standKey(point.x, point.y));
+  const isFree = (point: StandPoint): boolean => !input.occupied.has(standKey(point.x, point.y)) && !input.claimed?.has(standKey(point.x, point.y));
   const nonRoad = points.filter((point) => !isRoad(point));
 
   if (input.mode === "build") {
-    const ideal = nonRoad.filter((point) => isFree(point));
-    return pickNearest(ideal, input.creepPos) ?? pickNearest(nonRoad, input.creepPos) ?? pickNearest(points, input.creepPos);
+    // 空闲格优先于非 road 格：宁可站 road 也不和同伴抢同一格。
+    return (
+      pickNearest(nonRoad.filter((point) => isFree(point)), input.creepPos) ??
+      pickNearest(points.filter((point) => isFree(point)), input.creepPos) ??
+      pickNearest(nonRoad, input.creepPos) ??
+      pickNearest(points, input.creepPos)
+    );
   }
 
   const ideal = nonRoad.filter((point) => isFree(point) && !nearConstructionSite(input, point));
-  return pickNearest(ideal, input.target) ?? pickNearest(nonRoad, input.target) ?? pickNearest(points, input.target);
+  return (
+    pickNearest(ideal, input.target) ??
+    pickNearest(nonRoad.filter((point) => isFree(point)), input.target) ??
+    pickNearest(points.filter((point) => isFree(point)), input.target) ??
+    pickNearest(nonRoad, input.target) ??
+    pickNearest(points, input.target)
+  );
 }

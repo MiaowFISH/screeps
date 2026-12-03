@@ -74,6 +74,8 @@ declare global {
     working?: boolean;
     upgrading?: boolean;
     sourceId?: string; // ID of the assigned energy source for harvesters
+    /** harvester 的 WORK 部件数；用于按 WORK 负载平衡 source，旧 creep 缺省按 1 计。 */
+    workParts?: number;
     /** 当前认领的采矿位；source 变更或进入投递/建造模式后失效。 */
     miningSpot?: { x: number; y: number; sourceId: string };
     /** builder 空手等待 harvester 投递的连续 tick 数；取到能量或回退采矿时清零。 */

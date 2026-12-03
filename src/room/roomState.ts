@@ -1,3 +1,5 @@
+import { MIN_PICKUP_ENERGY } from "./energy.js";
+
 /**
  * 每 tick 每房只采集一次的只读快照。
  * role、tower、spawn 共用同一份 find 结果，避免各自 room.find。
@@ -11,6 +13,12 @@ export interface RoomState {
   hostiles: Creep[];
   spawns: StructureSpawn[];
   towers: StructureTower[];
+  /** container 不在 FIND_MY_STRUCTURES 里；builder/upgrader 取能时单独作为来源。 */
+  containers: StructureContainer[];
+  /** 本房掉落的能量（已按 MIN_PICKUP_ENERGY 过滤），harvester 空手时顺路拾取。 */
+  droppedEnergy: Resource[];
+  /** 本房墓碑；harvester 空手且附近有能量时顺路取走。 */
+  tombstones: Tombstone[];
   /** tower 维修候选：本房所有受损结构（含 road/container/wall），与原逻辑一致。 */
   damagedStructures: AnyStructure[];
   /** 本房正在孵化的 creep memory：只用于角色计数与 source 占用，不执行 role。 */
@@ -20,6 +28,8 @@ export interface RoomState {
    * runSpawn 在攒目标身体时抬高；未设置时按 SPAWN_ENERGY_RESERVE。
    */
   spawnReserve?: number;
+  /** 本 tick 已被 builder/upgrader 认领的站位（"x,y"）；同一 tick 内不重复占同一格。 */
+  claimedStandKeys?: Set<string>;
 }
 
 /** 可被 creep 走上去的 structure；其余带 pos 的结构（含 constructedWall）都按阻挡处理。 */
@@ -119,6 +129,11 @@ export function collectRoomState(room: Room, creeps: Creep[]): RoomState {
     }
   }
 
+  // container 不在 FIND_MY_STRUCTURES 里，但 builder/upgrader 可以从这里取能。
+  const containers = room.find(FIND_STRUCTURES, { filter: (structure) => structure.structureType === STRUCTURE_CONTAINER }) as StructureContainer[];
+  const droppedEnergy = room.find(FIND_DROPPED_RESOURCES, { filter: (resource) => resource.resourceType === RESOURCE_ENERGY && resource.amount >= MIN_PICKUP_ENERGY });
+  const tombstones = room.find(FIND_TOMBSTONES);
+
   // 没有 tower 的房间不需要维修候选，避免无谓的全结构扫描。
   const damagedStructures = towers.length > 0 ? room.find(FIND_STRUCTURES, { filter: (structure) => structure.hits < structure.hitsMax }) : [];
   const spawningMemories = collectSpawningMemories(spawns, Memory.creeps);
@@ -129,5 +144,20 @@ export function collectRoomState(room: Room, creeps: Creep[]): RoomState {
     sources.sort((a, b) => spawn.pos.getRangeTo(a) - spawn.pos.getRangeTo(b));
   }
 
-  return { room, creeps, sources, structures, constructionSites, hostiles, spawns, towers, damagedStructures, spawningMemories };
+  return {
+    room,
+    creeps,
+    sources,
+    structures,
+    constructionSites,
+    hostiles,
+    spawns,
+    towers,
+    containers,
+    droppedEnergy,
+    tombstones,
+    damagedStructures,
+    spawningMemories,
+    claimedStandKeys: new Set<string>(),
+  };
 }

@@ -66,6 +66,53 @@ function writeStats(states: RoomState[], creepCount: number): void {
   Memory.stats = stats;
 }
 
+/** 本 tick 没有活跃房的 creep；按房间线性距离找最近的己方房间。 */
+function findNearestActiveRoom(creep: Creep, states: readonly RoomState[]): string | undefined {
+  let best: string | undefined;
+  let bestDistance = Infinity;
+  for (const state of states) {
+    const distance = Game.map.getRoomLinearDistance(creep.room.name, state.room.name);
+    if (distance < bestDistance) {
+      best = state.room.name;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+/**
+ * 孤儿 creep（Memory.room 没有对应 RoomState，例如房间被关闭或 controller 丢失）：
+ * - 有活跃房：迁过去；已在目标房就改归属并清掉旧房间目标，下一 tick 由 role 接管；
+ * - 没有活跃房：suicide，避免永久占用 CPU 与 Memory。
+ */
+function handleOrphanCreeps(creeps: readonly Creep[], states: readonly RoomState[]): void {
+  const activeRoomNames = new Set(states.map((state) => state.room.name));
+
+  for (const creep of creeps) {
+    if (activeRoomNames.has(creep.memory.room ?? creep.room.name)) continue;
+
+    if (states.length === 0) {
+      console.log(`[orphan] ${creep.name} (${creep.room.name}): no active room, recycling`);
+      creep.suicide();
+      continue;
+    }
+
+    const target = findNearestActiveRoom(creep, states);
+    if (!target) continue;
+    if (creep.room.name === target) {
+      creep.memory.room = target;
+      delete creep.memory.sourceId;
+      delete creep.memory.miningSpot;
+      delete creep.memory.stuck;
+      delete creep.memory.energyWaitTicks;
+      console.log(`[orphan] ${creep.name}: adopted by ${target}`);
+      continue;
+    }
+    // 跨房时不提前改归属，避免 role 在目标房快照上跨房执行；先走向房中心。
+    creep.moveTo(new RoomPosition(25, 25, target));
+  }
+}
+
 function runTick(): void {
   migrateMemory(Memory);
   const spawningNames = collectSpawningNames();
@@ -87,6 +134,8 @@ function runTick(): void {
     Memory,
     states.map((state) => state.room.name),
   );
+
+  handleOrphanCreeps(creeps, states);
 
   for (const state of states) {
     for (const tower of state.towers) {

@@ -12,12 +12,12 @@ function setup() {
   const creep = {
     memory: {} as CreepMemory,
     store: { [RESOURCE_ENERGY]: 0, getFreeCapacity: () => 50 },
-    pos: { findClosestByRange: (targets: unknown[]) => targets[0] },
+    pos: { findClosestByRange: (targets: unknown[]) => targets[0], getRangeTo: () => 1 },
     withdraw: () => 0, // OK
     say: () => {},
     room: { energyAvailable: 550, controller: null },
   };
-  return { creep, state: { room: creep.room, structures: [pile] } as unknown as RoomState };
+  return { creep, state: { room: creep.room, structures: [pile], containers: [] } as unknown as RoomState };
 }
 
 describe("builder run", () => {
@@ -41,6 +41,7 @@ describe("builder run", () => {
     const state = {
       room: creep.room,
       structures: [pile],
+      containers: [],
       creeps: [{ spawning: false, memory: { role: CreepRole.HARVESTER } }],
       spawningMemories: [],
     } as unknown as RoomState;

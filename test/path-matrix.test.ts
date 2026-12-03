@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { buildMovementMatrix, movementTileCost, tileTimeCost } from "../src/utils/path";
+import { CONSTRUCTION_SITE_PENALTY, buildMovementMatrix, creepTileCost, movementTileCost, tileTimeCost } from "../src/utils/path";
 
 class FakeCostMatrix {
   private readonly costs = new Map<string, number>();
@@ -19,15 +19,57 @@ const FIND_CONSTRUCTION_SITES = 102;
 const FIND_SOURCES = 103;
 const FIND_MINERALS = 104;
 
-function makeRoom(name: string): Room {
-  const road = { structureType: "road", pos: { x: 1, y: 0 } };
+interface FakeStructure {
+  structureType: string;
+  pos: { x: number; y: number };
+}
+
+interface FakeSite extends FakeStructure {
+  id: string;
+}
+
+interface FakeRoomOptions {
+  terrainAt?: (x: number, y: number) => number;
+  structures?: FakeStructure[];
+  sites?: FakeSite[];
+  terrainCalls?: { count: number };
+}
+
+function makeRoom(name: string, options: FakeRoomOptions = {}): Room {
+  const terrainAt = options.terrainAt ?? (() => 0);
+  const terrainCalls = options.terrainCalls;
   return {
     name,
     controller: undefined,
-    getTerrain: () => ({ get: () => 0 }),
-    find: (type: number) => (type === FIND_STRUCTURES ? [road] : []),
+    getTerrain: () => ({
+      get: (x: number, y: number) => {
+        if (terrainCalls) terrainCalls.count += 1;
+        return terrainAt(x, y);
+      },
+    }),
+    find: (type: number) => {
+      if (type === FIND_STRUCTURES) return options.structures ?? [];
+      if (type === FIND_CONSTRUCTION_SITES) return options.sites ?? [];
+      return [];
+    },
   } as unknown as Room;
 }
+
+function fakeCreep(id: string, roomName: string, x: number, y: number, fatigue: number): Creep {
+  return { id, room: { name: roomName }, pos: { x, y }, fatigue } as unknown as Creep;
+}
+
+let gameTime = 1000;
+
+beforeEach(() => {
+  gameTime += 1;
+  vi.stubGlobal("Game", { time: gameTime, creeps: {} });
+  vi.stubGlobal("PathFinder", { CostMatrix: FakeCostMatrix });
+  vi.stubGlobal("FIND_STRUCTURES", FIND_STRUCTURES);
+  vi.stubGlobal("FIND_CONSTRUCTION_SITES", FIND_CONSTRUCTION_SITES);
+  vi.stubGlobal("FIND_SOURCES", FIND_SOURCES);
+  vi.stubGlobal("FIND_MINERALS", FIND_MINERALS);
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -35,19 +77,100 @@ afterEach(() => {
 
 describe("buildMovementMatrix road tie-break", () => {
   it("uses the discounted road cost while plain keeps its real time", () => {
-    vi.stubGlobal("Game", { time: 1000, creeps: {} });
-    vi.stubGlobal("PathFinder", { CostMatrix: FakeCostMatrix });
-    vi.stubGlobal("FIND_STRUCTURES", FIND_STRUCTURES);
-    vi.stubGlobal("FIND_CONSTRUCTION_SITES", FIND_CONSTRUCTION_SITES);
-    vi.stubGlobal("FIND_SOURCES", FIND_SOURCES);
-    vi.stubGlobal("FIND_MINERALS", FIND_MINERALS);
-
-    const matrix = buildMovementMatrix(makeRoom("W1N1"), 2);
+    const room = makeRoom("W1N1", { structures: [{ structureType: "road", pos: { x: 1, y: 0 } }] });
+    const matrix = buildMovementMatrix(room, 2);
 
     expect(tileTimeCost(2, "road")).toBe(4);
     expect(matrix.get(1, 0)).toBe(movementTileCost(2, "road"));
     expect(matrix.get(1, 0)).toBe(3);
     expect(matrix.get(2, 0)).toBe(4);
     expect(matrix.get(1, 0)).toBeLessThan(matrix.get(2, 0));
+  });
+});
+
+describe("buildMovementMatrix sharing", () => {
+  it("reuses one matrix per room and body in the same tick and reads terrain once", () => {
+    const terrainCalls = { count: 0 };
+    const room = makeRoom("W2N1", { terrainCalls });
+
+    const first = buildMovementMatrix(room, 2, 4);
+    const readsAfterFirst = terrainCalls.count;
+
+    const second = buildMovementMatrix(room, 2, 4);
+    expect(second).toBe(first);
+    expect(terrainCalls.count).toBe(readsAfterFirst);
+
+    // 不同 body 需要新矩阵，但地形 mask 永久缓存，不再读 terrain。
+    const otherBody = buildMovementMatrix(room, 2, 8);
+    expect(otherBody).not.toBe(first);
+    expect(terrainCalls.count).toBe(readsAfterFirst);
+  });
+
+  it("includes every creep in the room without ever overwriting 255", () => {
+    const room = makeRoom("W3N1", {
+      terrainAt: (x, y) => (x === 1 && y === 1 ? TERRAIN_MASK_WALL : 0),
+      structures: [{ structureType: "spawn", pos: { x: 5, y: 1 } }],
+    });
+    vi.stubGlobal("Game", {
+      time: gameTime,
+      creeps: {
+        moving: fakeCreep("moving", "W3N1", 2, 1, 5),
+        idle: fakeCreep("idle", "W3N1", 3, 1, 0),
+        elsewhere: fakeCreep("elsewhere", "W3N2", 4, 1, 0),
+        onStructure: fakeCreep("onStructure", "W3N1", 5, 1, 0),
+      },
+    });
+
+    const matrix = buildMovementMatrix(room, 2, 1);
+
+    expect(matrix.get(1, 1)).toBe(255);
+    expect(matrix.get(2, 1)).toBe(creepTileCost(5));
+    expect(matrix.get(3, 1)).toBe(creepTileCost(0));
+    expect(matrix.get(4, 1)).toBe(movementTileCost(2, "plain", 1));
+    expect(matrix.get(5, 1)).toBe(255);
+  });
+
+  it("rebuilds the matrix on a new tick but keeps the permanent terrain masks", () => {
+    const terrainCalls = { count: 0 };
+    const room = makeRoom("W3N5", { terrainCalls });
+
+    const first = buildMovementMatrix(room, 1, 1);
+    const readsAfterFirst = terrainCalls.count;
+
+    vi.stubGlobal("Game", { time: gameTime + 1, creeps: {} });
+    const second = buildMovementMatrix(room, 1, 1);
+
+    expect(second).not.toBe(first);
+    expect(terrainCalls.count).toBe(readsAfterFirst);
+  });
+});
+
+describe("buildMovementMatrix construction sites", () => {
+  it("keeps blocking-type sites walkable with a small penalty instead of 255", () => {
+    const room = makeRoom("W3N3", {
+      sites: [
+        { id: "ext", structureType: "extension", pos: { x: 1, y: 1 } },
+        { id: "road", structureType: "road", pos: { x: 2, y: 1 } },
+      ],
+    });
+
+    const matrix = buildMovementMatrix(room, 2, 1);
+    const plain = movementTileCost(2, "plain", 1);
+
+    expect(matrix.get(1, 1)).toBe(plain + CONSTRUCTION_SITE_PENALTY);
+    expect(matrix.get(1, 1)).toBeLessThan(255);
+    // road 工地按所在地形计费，不额外加惩罚。
+    expect(matrix.get(2, 1)).toBe(plain);
+  });
+});
+
+describe("buildMovementMatrix body fatigue", () => {
+  it("uses the non-MOVE part count for terrain costs", () => {
+    const room = makeRoom("W3N4", { terrainAt: (x, y) => (x === 1 && y === 1 ? TERRAIN_MASK_SWAMP : 0) });
+
+    const matrix = buildMovementMatrix(room, 2, 4);
+
+    expect(matrix.get(1, 1)).toBe(tileTimeCost(2, "swamp", 4));
+    expect(matrix.get(2, 1)).toBe(tileTimeCost(2, "plain", 4));
   });
 });

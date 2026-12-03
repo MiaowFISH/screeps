@@ -53,6 +53,14 @@ describe("canWithdrawEnergy", () => {
     expect(canWithdrawEnergy(structure(STRUCTURE_TOWER, 500), 50, { allowSpawn: true })).toBe(false);
   });
 
+  it("allows storage and containers as energy sources", () => {
+    expect(canWithdrawEnergy(structure(STRUCTURE_STORAGE, 1000), 50)).toBe(true);
+    expect(canWithdrawEnergy(structure(STRUCTURE_CONTAINER, 50), 50)).toBe(true);
+    expect(canWithdrawEnergy(structure(STRUCTURE_CONTAINER, 10), 50)).toBe(false);
+    // 空位不足 50 时按实际空位要求，取到零头也比跑空趟强。
+    expect(canWithdrawEnergy(structure(STRUCTURE_STORAGE, 10), 10)).toBe(true);
+  });
+
   it("excludes spawn by default", () => {
     expect(canWithdrawEnergy(structure(STRUCTURE_SPAWN, 300), 50)).toBe(false);
   });
@@ -73,6 +81,13 @@ describe("filterEnergyPickups", () => {
     const smallExtension = structure(STRUCTURE_EXTENSION, 10);
 
     expect(filterEnergyPickups([extensionA, tower, emptyExtension, extensionB, smallExtension], 20)).toEqual([extensionA, extensionB]);
+  });
+
+  it("includes storage and containers as valid sources", () => {
+    const storage = structure(STRUCTURE_STORAGE, 1000);
+    const container = structure(STRUCTURE_CONTAINER, 60);
+
+    expect(filterEnergyPickups([storage, container], 50)).toEqual([storage, container]);
   });
 });
 

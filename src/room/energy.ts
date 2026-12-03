@@ -4,6 +4,15 @@ export const SPAWN_ENERGY_RESERVE = 300;
 /** 单次取能的最小支取量；低于它不值得跑一趟，回退采集。 */
 export const MIN_WITHDRAW_ENERGY = 50;
 
+/** tower 低于该能量时排在 storage 之前补能；高于它只作为最后的余量仓库。 */
+export const TOWER_ENERGY_PRIORITY_THRESHOLD = 600;
+
+/** 顺路拾取掉落能量/墓碑能量的最小数量。 */
+export const MIN_PICKUP_ENERGY = 50;
+
+/** 拾取掉落能量/墓碑只考虑该射程内的目标，避免脱离采集路线。 */
+export const LOOSE_ENERGY_PICKUP_RANGE = 5;
+
 /**
  * builder 空手等待 harvester 投递的 tick 上限。
  * E28S57 的 source 到 spawn 约 8-9 格，1 MOVE 身体往返约 16-18 tick；
@@ -60,6 +69,7 @@ export function getWithdrawAmount(freeCapacity: number, roomEnergyAvailable: num
 /**
  * 结构能否作为 builder/upgrader 的取能来源：
  * - extension：存量至少覆盖本次计划支取量（计划量超过单目标能提供的 50 时按 50 要求），避免只取到零头就跑一趟；
+ * - storage/container：不属于产兵缓冲，有足够存量即可取，调用方用房间产兵额度约束 extension/spawn；
  * - tower：永不，能量留给防御；
  * - spawn：默认不允许；allowSpawn 时要求空闲，且取走 withdrawAmount 后仍保留 SPAWN_ENERGY_RESERVE；
  * - 其他结构不参与。
@@ -67,6 +77,9 @@ export function getWithdrawAmount(freeCapacity: number, roomEnergyAvailable: num
 export function canWithdrawEnergy(structure: EnergyPickup, withdrawAmount: number, options: PickupOptions = {}): boolean {
   const energy = structure.store?.getUsedCapacity(RESOURCE_ENERGY) ?? 0;
   if (structure.structureType === STRUCTURE_EXTENSION) return energy >= Math.min(withdrawAmount, MIN_WITHDRAW_ENERGY);
+  if (structure.structureType === STRUCTURE_STORAGE || structure.structureType === STRUCTURE_CONTAINER) {
+    return energy >= Math.min(withdrawAmount, MIN_WITHDRAW_ENERGY);
+  }
   if (structure.structureType === STRUCTURE_SPAWN) {
     if (!options.allowSpawn || structure.spawning) return false;
     return energy - Math.min(withdrawAmount, energy) >= SPAWN_ENERGY_RESERVE;

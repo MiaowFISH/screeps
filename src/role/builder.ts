@@ -27,6 +27,7 @@ function collectStandingContext(creep: Creep, state: RoomState) {
     roadKeys: findBuiltRoadKeys(state.room),
     plannedRoadKeys: blueprintRoadKeys(state.room.name),
     occupied,
+    claimed: state.claimedStandKeys,
   };
 }
 
@@ -52,16 +53,27 @@ function buildAtStand(creep: Creep, target: ConstructionSite, state: RoomState):
     return;
   }
 
+  const key = `${spot.x},${spot.y}`;
   const atSpot = creep.pos.x === spot.x && creep.pos.y === spot.y;
-  if (!atSpot && context.occupied.has(`${spot.x},${spot.y}`)) return; // 下一 tick 重新选，不硬挤。
-  if (!atSpot) {
-    moveCreepTo(creep, new RoomPosition(spot.x, spot.y, creep.room.name), { range: 0, visualizePathStyle: { stroke: "#ffffff" } });
+  if (atSpot) {
+    state.claimedStandKeys?.add(key);
+    if (creep.build(target) == ERR_NOT_IN_RANGE) {
+      moveCreepTo(creep, target, { range: 1, visualizePathStyle: { stroke: "#ffffff" } });
+    }
+    return;
+  }
+  if (context.occupied.has(key) || context.claimed?.has(key)) {
+    // 所有候选站位都被占用：射程内直接建，否则靠近工地，下一 tick 再找位，不原地发呆。
+    if (creep.pos.getRangeTo(target) <= 1) {
+      creep.build(target);
+    } else {
+      moveCreepTo(creep, target, { range: 1, visualizePathStyle: { stroke: "#ffffff" } });
+    }
     return;
   }
 
-  if (creep.build(target) == ERR_NOT_IN_RANGE) {
-    moveCreepTo(creep, target, { range: 1, visualizePathStyle: { stroke: "#ffffff" } });
-  }
+  state.claimedStandKeys?.add(key);
+  moveCreepTo(creep, new RoomPosition(spot.x, spot.y, creep.room.name), { range: 0, visualizePathStyle: { stroke: "#ffffff" } });
 }
 
 /** 建造优先，没有工地时升级 controller；直到能量耗尽。 */
@@ -135,8 +147,14 @@ export const run = (creep: Creep, state: RoomState): void => {
         constructionSites: state.constructionSites,
       });
       const atSpot = spot !== undefined && creep.pos.x === spot.x && creep.pos.y === spot.y;
-      if (spot && !atSpot && !context.occupied.has(`${spot.x},${spot.y}`)) {
-        moveCreepTo(creep, new RoomPosition(spot.x, spot.y, creep.room.name), { range: 0, visualizePathStyle: { stroke: "#ffffff" } });
+      if (spot) {
+        const key = `${spot.x},${spot.y}`;
+        if (atSpot) {
+          state.claimedStandKeys?.add(key);
+        } else if (!context.occupied.has(key) && !context.claimed?.has(key)) {
+          state.claimedStandKeys?.add(key);
+          moveCreepTo(creep, new RoomPosition(spot.x, spot.y, creep.room.name), { range: 0, visualizePathStyle: { stroke: "#ffffff" } });
+        }
       }
     }
     creep.say("⏳");

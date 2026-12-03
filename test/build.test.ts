@@ -7,6 +7,7 @@ import {
   collectExits,
   collectForbidden,
   collectOccupiedKeys,
+  collectTerrainSnapshot,
   findExtensionPositions,
   findStoragePosition,
   collectReachableTiles,
@@ -366,5 +367,33 @@ describe("collectExits / latticeRadii", () => {
     expect(exits.points).toHaveLength(20);
     expect(latticeRadii(exits)).toEqual({ x: 9, y: 6 });
     expect(latticeRadii({ points: [], horizontal: true, vertical: true })).toEqual({ x: 7, y: 7 });
+  });
+});
+
+describe("collectTerrainSnapshot", () => {
+  it("caches the room terrain snapshot permanently", () => {
+    const terrainCalls = { count: 0 };
+    const room = {
+      name: "W77N77",
+      getTerrain: () => ({
+        get: (x: number, y: number) => {
+          terrainCalls.count += 1;
+          if (x === 1 && y === 1) return 2;
+          if (x === 2 && y === 2) return 0;
+          return 0;
+        },
+      }),
+    } as unknown as Room;
+
+    const first = collectTerrainSnapshot(room);
+    const readsAfterFirst = terrainCalls.count;
+    const second = collectTerrainSnapshot(room);
+
+    expect(second).toBe(first);
+    expect(terrainCalls.count).toBe(readsAfterFirst);
+    expect(first.swamp.has("1,1")).toBe(true);
+    expect(first.plain.has("2,2")).toBe(true);
+    // 建造快照只覆盖 1..48，边界格不参与。
+    expect(first.plain.has("0,0")).toBe(false);
   });
 });

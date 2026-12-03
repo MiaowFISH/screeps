@@ -1,6 +1,6 @@
 import { CreepRole } from "../types.js";
 import { getBodyCost, getCreepBody } from "../utils/body.js";
-import { buildMovementMatrix, countMoveParts } from "../utils/path.js";
+import { buildMovementMatrix, countBodyParts } from "../utils/path.js";
 import { SPAWN_ENERGY_RESERVE } from "./energy.js";
 import { collectBlockingStructureKeys, collectCountedMemories, findBlockingStructures, type RoomState } from "./roomState.js";
 
@@ -140,11 +140,28 @@ export function countWalkableNeighbors(terrain: NeighborTerrain, source: { x: nu
   return count;
 }
 
+/** 每个 source 的目标 WORK 部件上限：source 平均 10 能量/tick，再多 WORK 也挖不出来。 */
+export const SOURCE_WORK_CAP = 6;
+
+/** 统计每个 source 已分配的 harvester WORK 部件数；旧 Memory 没有 workParts 时按 1 计。 */
+export function countSourceWork(memories: readonly CreepMemory[]): Map<string, number> {
+  const workBySource = new Map<string, number>();
+  for (const memory of memories) {
+    if (memory.role !== CreepRole.HARVESTER) continue;
+    const sourceId = memory.sourceId;
+    if (!sourceId) continue;
+    workBySource.set(sourceId, (workBySource.get(sourceId) ?? 0) + (memory.workParts ?? 1));
+  }
+  return workBySource;
+}
+
 export interface SourceCandidate {
   id: string;
   cost: number;
   capacity: number;
   assigned: number;
+  /** 已分配的 WORK 部件数；平衡按它算，而不是按人头。 */
+  assignedWork: number;
   /** PathFinder 未找到完整路径：harvester 不应被绑到该 source。 */
   incomplete: boolean;
 }
@@ -152,13 +169,15 @@ export interface SourceCandidate {
 const loggedIncompleteFallback = new Set<string>();
 
 /**
- * 选择下一个 harvester 的 source：
+ * 选择下一个 harvester 的 source，按已分配 WORK 部件数平衡（target cap SOURCE_WORK_CAP）：
  * 1. 优先保证每个可用 source 至少一人：在 !incomplete && capacity > 0 && assigned === 0 中取 cost 最小；
- * 2. 没有未分配 source 时，在 !incomplete 且 assigned < capacity 中最小化 cost * (assigned + 1)；
- * 3. 完整路径全满时回退到其中 assigned 最少者，不主动选不可达 source；
- * 4. 所有 source 都 incomplete 时回退到 assigned 最少者，并按 source 集合只记一次日志。
+ * 2. 没有未分配 source 时，在 !incomplete、assigned < capacity 且加上新 WORK 不超上限的候选中，
+ *    最小化 cost * (assignedWork + incomingWork)；
+ * 3. 完整路径全满时回退到其中 assignedWork 最少者，不主动选不可达 source；
+ * 4. 所有 source 都 incomplete 时回退到 assignedWork 最少者，并按 source 集合只记一次日志。
+ * @param incomingWork 即将产出的 harvester WORK 部件数；默认按 1 计
  */
-export function pickSource(candidates: readonly SourceCandidate[]): string | undefined {
+export function pickSource(candidates: readonly SourceCandidate[], incomingWork = 1): string | undefined {
   const reachable = candidates.filter((candidate) => !candidate.incomplete);
   let best: SourceCandidate | undefined;
   let bestScore = Infinity;
@@ -175,7 +194,8 @@ export function pickSource(candidates: readonly SourceCandidate[]): string | und
   bestScore = Infinity;
   for (const candidate of reachable) {
     if (candidate.assigned >= candidate.capacity) continue;
-    const score = candidate.cost * (candidate.assigned + 1);
+    if (candidate.assignedWork + incomingWork > SOURCE_WORK_CAP) continue;
+    const score = candidate.cost * (candidate.assignedWork + incomingWork);
     if (score < bestScore) {
       best = candidate;
       bestScore = score;
@@ -196,7 +216,7 @@ export function pickSource(candidates: readonly SourceCandidate[]): string | und
 
   const pool = reachable.length > 0 ? reachable : candidates;
   for (const candidate of pool) {
-    if (!best || candidate.assigned < best.assigned) best = candidate;
+    if (!best || candidate.assignedWork < best.assignedWork) best = candidate;
   }
   return best?.id;
 }
@@ -218,8 +238,15 @@ export function countSourceCapacity(room: Room, source: Source, blocked: Readonl
 }
 
 /** 仅在确实要产 harvester 时调用：每个 source 算一次 PathFinder 成本与站位容量。 */
-function buildSourceCandidates(state: RoomState, spawn: StructureSpawn, memories: readonly CreepMemory[], moveParts: number): SourceCandidate[] {
+function buildSourceCandidates(
+  state: RoomState,
+  spawn: StructureSpawn,
+  memories: readonly CreepMemory[],
+  moveParts: number,
+  nonMoveParts: number,
+): SourceCandidate[] {
   const assignedBySource = new Map<string, number>();
+  const workBySource = countSourceWork(memories);
   for (const memory of memories) {
     if (memory.role !== CreepRole.HARVESTER) continue;
     const sourceId = memory.sourceId;
@@ -228,7 +255,7 @@ function buildSourceCandidates(state: RoomState, spawn: StructureSpawn, memories
 
   const blocked = collectBlockingStructureKeys(findBlockingStructures(state.room));
   // 与角色移动共用 body 耗时矩阵：低 MOVE 的 harvester 会被分配到更省时的 source（优先沿 road）。
-  const matrix = buildMovementMatrix(state.room, moveParts);
+  const matrix = buildMovementMatrix(state.room, moveParts, nonMoveParts);
   const roomCallback = (roomName: string): CostMatrix | boolean => (roomName === state.room.name ? matrix : false);
 
   return state.sources.map((source) => {
@@ -239,6 +266,7 @@ function buildSourceCandidates(state: RoomState, spawn: StructureSpawn, memories
       cost: result.cost,
       capacity: countSourceCapacity(state.room, source, blocked),
       assigned: assignedBySource.get(source.id) ?? 0,
+      assignedWork: workBySource.get(source.id) ?? 0,
       incomplete: result.incomplete,
     };
   });
@@ -270,28 +298,33 @@ function clearSpawnWait(memory: RoomMemory): void {
 
 /**
  * 单个房间的产兵：每 tick 最多挑一个空闲 spawn 产一个 creep。
- * 没有空闲 spawn 或人口达标时不做任何事。
+ * 没有空闲 spawn 时仍按下一只的目标身体抬高产兵预留；人口达标时只保留 SPAWN_ENERGY_RESERVE。
  * 先按房间能量容量确定目标身体成本；能量不够时（仍有 harvester）有界等待，
  * 等不到再退化为当前能量能负担的身体。没有 harvester 时立即产兵，保证恢复边界。
  */
 export function runSpawn(state: RoomState): void {
   showSpawning(state.spawns);
 
-  const spawn = pickIdleSpawn(state.spawns);
-  if (!spawn) return;
-
   const memories = collectCountedMemories(state.creeps, state.spawningMemories);
   const counts = countRoles(memories);
   const role = pickRole(counts, getRoleTargets(state.room.energyCapacityAvailable));
   const roomMemory = getRoomSpawnMemory(state.room.name);
   if (!role) {
+    // 人口达标：只保留产兵底线，不额外囤能量。
     clearSpawnWait(roomMemory);
     state.spawnReserve = SPAWN_ENERGY_RESERVE;
     return;
   }
 
-  const energyAvailable = state.room.energyAvailable;
   const targetBodyCost = getBodyCost(getCreepBody(role, state.room.energyCapacityAvailable));
+  const spawn = pickIdleSpawn(state.spawns);
+  if (!spawn) {
+    // spawn 孵化中也要按下一只目标身体保留能量，builder/upgrader 不能在这段时间抽干 extension。
+    state.spawnReserve = Math.max(SPAWN_ENERGY_RESERVE, targetBodyCost);
+    return;
+  }
+
+  const energyAvailable = state.room.energyAvailable;
   const waitForBody = shouldWaitForBody({
     energyAvailable,
     targetBodyCost,
@@ -312,7 +345,13 @@ export function runSpawn(state: RoomState): void {
   const body = getCreepBody(role, energyAvailable);
   const memory: CreepMemory = { role, room: state.room.name };
   if (role === CreepRole.HARVESTER) {
-    memory.sourceId = pickSource(buildSourceCandidates(state, spawn, memories, countMoveParts(body)));
+    const { moveParts, nonMoveParts } = countBodyParts(body);
+    let workParts = 0;
+    for (const part of body) {
+      if (part === WORK) workParts += 1;
+    }
+    memory.sourceId = pickSource(buildSourceCandidates(state, spawn, memories, moveParts, nonMoveParts), workParts);
+    memory.workParts = workParts;
   }
 
   const name = `${role}_${state.room.name}_${Game.time}`;

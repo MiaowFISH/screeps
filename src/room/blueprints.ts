@@ -130,6 +130,45 @@ function nearestSourceDistance(point: Coord, sources: readonly Coord[]): number 
   return nearest;
 }
 
+interface BlueprintPlan {
+  /** 蓝图规划的全部格（extension + road），用于识别蓝图外工地。 */
+  plannedKeys: ReadonlySet<string>;
+  /** road 的建造顺序：source 距离 → spawn 距离 → 蓝图内原顺序；建造期间不变。 */
+  orderedRoads: readonly Coord[];
+}
+
+const blueprintPlanCache = new WeakMap<RoomBlueprint, BlueprintPlan>();
+
+/** 蓝图的静态部分按对象缓存：修建过程中每 tick 都要排序的话纯属重复计算。 */
+function blueprintPlan(blueprint: RoomBlueprint): BlueprintPlan {
+  const cached = blueprintPlanCache.get(blueprint);
+  if (cached) return cached;
+
+  const plannedKeys = new Set<string>();
+  for (const point of blueprint.extensions) plannedKeys.add(blueprintKey(point));
+  for (const point of blueprint.roads) plannedKeys.add(blueprintKey(point));
+
+  const orderedRoads = blueprint.roads
+    .map((point, index) => ({
+      point,
+      index,
+      sourceDistance: nearestSourceDistance(point, blueprint.sources),
+      spawnDistance: chebyshev(point, blueprint.spawn),
+    }))
+    .sort((a, b) => {
+      const sourceDifference = a.sourceDistance - b.sourceDistance;
+      if (sourceDifference !== 0) return sourceDifference;
+      const spawnDifference = a.spawnDistance - b.spawnDistance;
+      if (spawnDifference !== 0) return spawnDifference;
+      return a.index - b.index;
+    })
+    .map(({ point }) => point);
+
+  const plan: BlueprintPlan = { plannedKeys, orderedRoads };
+  blueprintPlanCache.set(blueprint, plan);
+  return plan;
+}
+
 /**
  * 纯函数：决定蓝图模式下的下一个动作（每 tick 只执行一个）。
  * 先清理不在蓝图内的旧 extension/road 工地，再按前 2 个 extension → 全部 road → 剩余 extension 补建；
@@ -142,9 +181,7 @@ export function nextBlueprintAction(
   terrain: BlueprintTerrain,
   siteCount: number,
 ): BlueprintAction {
-  const plannedKeys = new Set<string>();
-  for (const point of blueprint.extensions) plannedKeys.add(blueprintKey(point));
-  for (const point of blueprint.roads) plannedKeys.add(blueprintKey(point));
+  const { plannedKeys, orderedRoads } = blueprintPlan(blueprint);
 
   for (const site of sites) {
     if (site.structureType !== "extension" && site.structureType !== "road") continue;
@@ -165,22 +202,7 @@ export function nextBlueprintAction(
     return { kind: "build", structureType: "extension", x: point.x, y: point.y };
   }
 
-  const orderedRoads = blueprint.roads
-    .map((point, index) => ({
-      point,
-      index,
-      sourceDistance: nearestSourceDistance(point, blueprint.sources),
-      spawnDistance: chebyshev(point, blueprint.spawn),
-    }))
-    .sort((a, b) => {
-      const sourceDifference = a.sourceDistance - b.sourceDistance;
-      if (sourceDifference !== 0) return sourceDifference;
-      const spawnDifference = a.spawnDistance - b.spawnDistance;
-      if (spawnDifference !== 0) return spawnDifference;
-      return a.index - b.index;
-    });
-
-  for (const { point } of orderedRoads) {
+  for (const point of orderedRoads) {
     const key = blueprintKey(point);
     if (built.has(key) || siteKeys.has(key)) continue;
     if (terrain.wall.has(key)) continue;

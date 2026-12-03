@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   collectBlockingConstructionSiteKeys,
   collectRoadKeys,
+  countBodyParts,
   countMoveParts,
+  countNonMoveParts,
   countTurns,
   creepTileCost,
   expandWaypoints,
@@ -49,19 +51,46 @@ function swampCornerKindAt(point: { x: number; y: number }): "road" | "plain" | 
   return "road";
 }
 
-describe("countMoveParts", () => {
+describe("countMoveParts / countNonMoveParts / countBodyParts", () => {
   it("counts MOVE parts in both body constant and creep.body shapes", () => {
     expect(countMoveParts(["work", "carry", "move", "move"])).toBe(2);
     expect(countMoveParts([{ type: "move" }, { type: "work" }])).toBe(1);
     expect(countMoveParts([])).toBe(0);
   });
+
+  it("counts every non-MOVE part as fatigue-generating", () => {
+    expect(countNonMoveParts(["work", "carry", "move", "move"])).toBe(2);
+    expect(countNonMoveParts([{ type: "move" }, { type: "work" }])).toBe(1);
+    expect(countNonMoveParts([])).toBe(0);
+  });
+
+  it("returns both counts from a single pass", () => {
+    expect(countBodyParts(["work", "carry", "move"])).toEqual({ moveParts: 1, nonMoveParts: 2 });
+    expect(countBodyParts([{ type: "move" }, { type: "work" }])).toEqual({ moveParts: 1, nonMoveParts: 1 });
+    expect(countBodyParts([])).toEqual({ moveParts: 0, nonMoveParts: 0 });
+  });
 });
 
 describe("tileTimeCost", () => {
-  it("scales by the creep's MOVE parts", () => {
+  it("scales by the creep's MOVE parts with a backward-compatible single non-MOVE default", () => {
     expect([tileTimeCost(1, "road"), tileTimeCost(1, "plain"), tileTimeCost(1, "swamp")]).toEqual([2, 2, 10]);
-    expect([tileTimeCost(2, "road"), tileTimeCost(2, "swamp")]).toEqual([4, 10]);
+    // 2 MOVE / 1 非 MOVE：road/plain 都是 1 tick，swamp 需要 ceil(10/4)=3 tick。
+    expect([tileTimeCost(2, "road"), tileTimeCost(2, "plain"), tileTimeCost(2, "swamp")]).toEqual([4, 4, 12]);
     expect([tileTimeCost(5, "road"), tileTimeCost(5, "plain"), tileTimeCost(5, "swamp")]).toEqual([10, 10, 10]);
+  });
+
+  it("accounts for all non-MOVE parts (4W/4C/4M)", () => {
+    // 8 非 MOVE / 4 MOVE：road 1 tick、plain 2 tick、swamp 10 tick。
+    expect([tileTimeCost(4, "road", 8), tileTimeCost(4, "plain", 8), tileTimeCost(4, "swamp", 8)]).toEqual([8, 16, 80]);
+  });
+
+  it("reflects a poor MOVE ratio that the old max(2m, fatigue) model hid", () => {
+    // 6 非 MOVE / 1 MOVE：road 3 tick、plain 6 tick、swamp 30 tick；旧模型只有 1 tick。
+    expect([tileTimeCost(1, "road", 6), tileTimeCost(1, "plain", 6), tileTimeCost(1, "swamp", 6)]).toEqual([6, 12, 60]);
+  });
+
+  it("treats a body without non-MOVE parts as one tick on every terrain", () => {
+    expect([tileTimeCost(1, "road", 0), tileTimeCost(1, "plain", 0), tileTimeCost(1, "swamp", 0)]).toEqual([2, 2, 2]);
   });
 });
 
@@ -71,6 +100,16 @@ describe("matrix road tie-break", () => {
     expect(movementTileCost(2, "road")).toBe(3);
     expect(movementTileCost(2, "plain")).toBe(4);
     expect(movementTileCost(2, "road")).toBe(Math.max(1, tileTimeCost(2, "road") - ROAD_TIE_BREAK_DISCOUNT));
+  });
+
+  it("applies the body's non-MOVE parts to matrix terrain costs", () => {
+    // 4W/4C/4M：road 8-1=7，plain 16，swamp 80。
+    expect(movementTileCost(4, "road", 8)).toBe(7);
+    expect(movementTileCost(4, "plain", 8)).toBe(16);
+    expect(movementTileCost(4, "swamp", 8)).toBe(80);
+    // 6 非 MOVE / 1 MOVE：poor ratio 在矩阵里同样体现。
+    expect(movementTileCost(1, "plain", 6)).toBe(12);
+    expect(movementTileCost(1, "swamp", 6)).toBe(60);
   });
 
   it("makes an equal-travel-time road path cheaper than the plain path", () => {

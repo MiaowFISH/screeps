@@ -1,6 +1,20 @@
 /** tower 维修的最低能量：低于它时把能量留给防御，不修路/墙。 */
 export const TOWER_REPAIR_MIN_ENERGY = 300;
 
+/** 防御设施（wall/rampart）维修需要更高能量，平时能量留给 Tier 1。 */
+export const TOWER_DEFENSE_REPAIR_MIN_ENERGY = 500;
+
+/** 防御设施维修上限；RCL<=4 只修到 50k，避免 tower 被低价值维修长期占住。 */
+export const DEFENSE_REPAIR_CAP = 50_000;
+
+const DEFENSE_REPAIR_CAPS: readonly number[] = [DEFENSE_REPAIR_CAP, DEFENSE_REPAIR_CAP, DEFENSE_REPAIR_CAP, DEFENSE_REPAIR_CAP, DEFENSE_REPAIR_CAP, 200_000, 500_000, 1_000_000, 5_000_000];
+
+/** 按 RCL 取防御设施维修上限；RCL0-4 统一 50k。 */
+export function getDefenseRepairCap(rcl: number): number {
+  const level = Math.min(8, Math.max(0, Math.floor(rcl)));
+  return DEFENSE_REPAIR_CAPS[level];
+}
+
 export type TowerAction = "attack" | "repair" | "idle";
 
 /**
@@ -15,22 +29,61 @@ export function chooseTowerAction(towerEnergy: number, hasHostile: boolean, hasR
   return towerEnergy >= TOWER_REPAIR_MIN_ENERGY ? "repair" : "idle";
 }
 
+/** 维修目标的最小字段；测试可传普通对象。 */
+export interface RepairTargetLike {
+  structureType?: string;
+  hits: number;
+  hitsMax: number;
+}
+
+export interface RepairOptions {
+  /** tower 当前能量；缺省视为无限（纯排序测试用）。 */
+  energy?: number;
+  /** 防御设施（wall/rampart）的维修上限。 */
+  defenseCap?: number;
+  /** 防御维修所需的最低能量。 */
+  defenseMinEnergy?: number;
+}
+
+function isDefenseStructure(structureType: string | undefined): boolean {
+  // 引擎里 STRUCTURE_WALL 的值就是 "constructedWall"。
+  return structureType === "constructedWall" || structureType === "rampart";
+}
+
 /**
- * 选出最低 hits 比例的受损结构；已满血的结构忽略。
- * 与原逻辑一致：按 hits / hitsMax 升序取第一。
+ * 分层选择维修目标，wall/rampart 不再饿死道路/容器/extension：
+ * 1. Tier 1：非墙/rampart 的受损结构，取 hits / hitsMax 最低者；
+ * 2. Tier 2：只有 Tier 1 没有目标、tower 能量不低于防御门槛且 hits < 上限时才选 wall/rampart。
  */
-export function pickRepairTarget<T extends { hits: number; hitsMax: number }>(structures: readonly T[]): T | undefined {
-  let target: T | undefined;
-  let lowestRatio = Infinity;
+export function pickRepairTarget<T extends RepairTargetLike>(structures: readonly T[], options: RepairOptions = {}): T | undefined {
+  const energy = options.energy ?? Infinity;
+  const defenseCap = options.defenseCap ?? DEFENSE_REPAIR_CAP;
+  const defenseMinEnergy = options.defenseMinEnergy ?? TOWER_DEFENSE_REPAIR_MIN_ENERGY;
+  const canRepairDefense = energy >= defenseMinEnergy;
+
+  let best: T | undefined;
+  let bestRatio = Infinity;
+  let bestDefense: T | undefined;
+  let bestDefenseRatio = Infinity;
+
   for (const structure of structures) {
     if (structure.hits >= structure.hitsMax) continue;
     const ratio = structure.hits / structure.hitsMax;
-    if (ratio < lowestRatio) {
-      lowestRatio = ratio;
-      target = structure;
+    if (isDefenseStructure(structure.structureType)) {
+      if (!canRepairDefense || structure.hits >= defenseCap) continue;
+      if (ratio < bestDefenseRatio) {
+        bestDefenseRatio = ratio;
+        bestDefense = structure;
+      }
+      continue;
+    }
+    if (ratio < bestRatio) {
+      bestRatio = ratio;
+      best = structure;
     }
   }
-  return target;
+
+  return best ?? bestDefense;
 }
 
 /**
@@ -39,9 +92,15 @@ export function pickRepairTarget<T extends { hits: number; hitsMax: number }>(st
  * 2. 否则在能量不低于 TOWER_REPAIR_MIN_ENERGY 时维修本房 hits 比例最低的受损结构
  */
 export function runTower(tower: StructureTower, hostiles: Creep[], damagedStructures: AnyStructure[]): void {
+  const energy = tower.store.getUsedCapacity(RESOURCE_ENERGY);
   const closestHostile = tower.pos.findClosestByRange(hostiles);
-  const target = closestHostile ? undefined : pickRepairTarget(damagedStructures);
-  const action = chooseTowerAction(tower.store.getUsedCapacity(RESOURCE_ENERGY), !!closestHostile, !!target);
+  const target = closestHostile
+    ? undefined
+    : pickRepairTarget(damagedStructures, {
+        energy,
+        defenseCap: getDefenseRepairCap(tower.room.controller?.level ?? 0),
+      });
+  const action = chooseTowerAction(energy, !!closestHostile, !!target);
 
   if (action === "attack" && closestHostile) {
     tower.attack(closestHostile);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { TOWER_REPAIR_MIN_ENERGY, chooseTowerAction, pickRepairTarget } from "../src/room/tower";
+import { DEFENSE_REPAIR_CAP, TOWER_DEFENSE_REPAIR_MIN_ENERGY, TOWER_REPAIR_MIN_ENERGY, chooseTowerAction, getDefenseRepairCap, pickRepairTarget } from "../src/room/tower";
 
 describe("chooseTowerAction", () => {
   it("always attacks when a hostile exists", () => {
@@ -43,5 +43,49 @@ describe("pickRepairTarget", () => {
     ];
 
     expect(pickRepairTarget(structures)?.id).toBe("big");
+  });
+});
+
+describe("pickRepairTarget tiers", () => {
+  it("keeps repairing roads and extensions instead of a starving wall", () => {
+    // 墙比例更低，但 Tier 1 有受损结构时 tower 不应去修墙。
+    expect(
+      pickRepairTarget([
+        { id: "wall", structureType: STRUCTURE_WALL, hits: 100, hitsMax: 100_000 },
+        { id: "road", structureType: STRUCTURE_ROAD, hits: 4000, hitsMax: 5000 },
+      ])?.id,
+    ).toBe("road");
+
+    expect(
+      pickRepairTarget(
+        [
+          { id: "rampart", structureType: STRUCTURE_RAMPART, hits: 100, hitsMax: 1_000_000 },
+          { id: "spawn", structureType: STRUCTURE_SPAWN, hits: 4500, hitsMax: 5000 },
+        ],
+        { energy: 1000 },
+      )?.id,
+    ).toBe("spawn");
+  });
+
+  it("repairs wall/rampart only with enough energy and below the defense cap", () => {
+    const walls = [
+      { id: "rampart", structureType: STRUCTURE_RAMPART, hits: 10_000, hitsMax: 1_000_000 },
+      { id: "wall", structureType: STRUCTURE_WALL, hits: 40_000, hitsMax: 200_000 },
+    ];
+
+    expect(pickRepairTarget(walls, { energy: TOWER_DEFENSE_REPAIR_MIN_ENERGY - 1 })).toBeUndefined();
+    expect(pickRepairTarget(walls, { energy: TOWER_DEFENSE_REPAIR_MIN_ENERGY })?.id).toBe("rampart");
+    // 达到 cap 的防御设施不再占用 tower。
+    expect(pickRepairTarget([{ id: "full-wall", structureType: STRUCTURE_WALL, hits: DEFENSE_REPAIR_CAP, hitsMax: 200_000 }], { energy: 1000 })).toBeUndefined();
+  });
+
+  it("uses an RCL-based defense cap and honors an explicit override", () => {
+    expect(getDefenseRepairCap(1)).toBe(50_000);
+    expect(getDefenseRepairCap(4)).toBe(DEFENSE_REPAIR_CAP);
+    expect(getDefenseRepairCap(8)).toBeGreaterThan(DEFENSE_REPAIR_CAP);
+
+    const wall = { id: "wall", structureType: STRUCTURE_WALL, hits: 60_000, hitsMax: 200_000 };
+    expect(pickRepairTarget([wall], { energy: 1000, defenseCap: getDefenseRepairCap(3) })).toBeUndefined();
+    expect(pickRepairTarget([wall], { energy: 1000, defenseCap: getDefenseRepairCap(5) })?.id).toBe("wall");
   });
 });
