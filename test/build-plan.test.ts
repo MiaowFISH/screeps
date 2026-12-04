@@ -106,12 +106,18 @@ function blueprintData(): RoomBlueprint {
 }
 
 /** 蓝图内全部 extension + road + container 的已建成结构；id 前缀用于隔离各测试的签名缓存。 */
-function blueprintStructures(idPrefix: string, extra: FakeStructure[] = []): FakeStructure[] {
+function blueprintStructures(idPrefix: string, extra: FakeStructure[] = [], rcl = 3): FakeStructure[] {
   const blueprint = blueprintData();
   return [
     ...blueprint.extensions.map((point, index) => structure(STRUCTURE_EXTENSION, point.x, point.y, `${idPrefix}-ext-${index}`)),
     ...blueprint.roads.map((point, index) => structure(STRUCTURE_ROAD, point.x, point.y, `${idPrefix}-road-${index}`)),
     ...(blueprint.containers ?? []).map((point, index) => structure(STRUCTURE_CONTAINER, point.x, point.y, `${idPrefix}-container-${index}`)),
+    ...(rcl >= 3 ? (blueprint.rcl3Extensions ?? []) : []).map((point, index) =>
+      structure(STRUCTURE_EXTENSION, point.x, point.y, `${idPrefix}-rcl3-ext-${index}`),
+    ),
+    ...(rcl >= 3 ? (blueprint.rcl3Containers ?? []) : []).map((point, index) =>
+      structure(STRUCTURE_CONTAINER, point.x, point.y, `${idPrefix}-rcl3-container-${index}`),
+    ),
     ...extra,
   ];
 }
@@ -131,6 +137,7 @@ function blueprintState(room: FakeRoom, structures: FakeStructure[], sites: Fake
   const state = makeState(room, structures, sites);
   state.spawns = [{ id: "spawn-a", pos: position(blueprint.spawn.x, blueprint.spawn.y) } as unknown as StructureSpawn];
   state.sources = blueprint.sources.map((point, index) => ({ id: `source-${index}`, pos: position(point.x, point.y) }) as unknown as Source);
+  state.containers = structures.filter(({ structureType }) => structureType === STRUCTURE_CONTAINER) as unknown as StructureContainer[];
   return state;
 }
 
@@ -402,7 +409,7 @@ describe("planConstruction 蓝图完成后的 tower/storage 维护", () => {
   });
 
   it("RCL2 蓝图完成后不规划任何工地", () => {
-    const structures = blueprintStructures("bp2");
+    const structures = blueprintStructures("bp2", [], 2);
     const room = makeRoom("E28S57", structures);
     room.controller.level = 2;
     const state = blueprintState(room, structures);
@@ -463,7 +470,9 @@ describe("planConstruction 蓝图完成后的 tower/storage 维护", () => {
   it("蓝图施工完成后下一 tick 由通用规划器补 tower", () => {
     const blueprint = blueprintData();
     const missingRoad = blueprint.roads[0];
-    const structures = blueprintStructures("bptrans").filter((item) => item.pos.x !== missingRoad.x || item.pos.y !== missingRoad.y);
+    const structures = blueprintStructures("bptrans").filter(
+      (item) => item.structureType !== STRUCTURE_ROAD || item.pos.x !== missingRoad.x || item.pos.y !== missingRoad.y,
+    );
     const sites: FakeSite[] = [];
     const room = makeRoom("E28S57", structures);
     room.controller.level = 3;

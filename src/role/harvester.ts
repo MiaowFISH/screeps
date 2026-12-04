@@ -202,7 +202,17 @@ export const run = (creep: Creep, state: RoomState): void => {
 
     // 投递中：spawn/extensions 优先；低 tower 用于防御可插队；container/storage 只在产兵结构全满后接收。
     // 远处 ext 被抽空时，只有投递行程不超过就地 fallback 才折返，避免控制器与基地间长途往返。
-    if (!deliverEnergy(creep, state, accept)) {
+    const logistics = state.logistics;
+    if (
+      !deliverEnergy(creep, state, (target) => {
+        if (logistics?.hub) return target.structureType !== STRUCTURE_CONTAINER || target.id === logistics.hub.id;
+        return accept?.(target) ?? true;
+      })
+    ) {
+      if (logistics?.hub) {
+        if (buildTarget && creep.pos.inRangeTo(buildTarget, 3)) creep.build(buildTarget);
+        return;
+      }
       if (buildTarget) {
         creep.say("🚧 build");
         if (creep.build(buildTarget) == ERR_NOT_IN_RANGE) {

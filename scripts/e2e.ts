@@ -4,7 +4,7 @@ import { gunzipSync } from "node:zlib";
 import { isRecord } from "./guards.ts";
 import { apiBase, loadDestination, uploadCode, type ScreepsConfig } from "./push.ts";
 
-const ALLOWED_ROLES = ["Harvester", "Builder", "Upgrader"];
+const ALLOWED_ROLES = ["Harvester", "Builder", "Upgrader", "Carrier"];
 const ALLOWED_ROLE_SET = new Set(ALLOWED_ROLES);
 
 interface Options {

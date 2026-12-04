@@ -1,0 +1,110 @@
+import { pickBuildTargetId } from "../room/build.js";
+import { refillAmount, withdrawFromHub, type LogisticsState } from "../room/logistics.js";
+import type { MineJob, UpgradeJob } from "../room/logisticsLayout.js";
+import { pickRepairTarget } from "../room/maintenance.js";
+import type { RoomState } from "../room/roomState.js";
+import { CreepRole } from "../types.js";
+import { moveCreepTo } from "../utils/path.js";
+import { moveToTile, runControllerCarrier, runMineCarrier } from "./carrier.js";
+
+function runUpgrader(creep: Creep, logistics: LogisticsState, job: UpgradeJob, box: StructureContainer, controller: StructureController): void {
+  const stand = logistics.layout.upgrades[job];
+  if (logistics.workers.get(job)?.[0] !== creep) {
+    moveToTile(creep, { x: stand.x, y: stand.y - 1 });
+    return;
+  }
+  if (!moveToTile(creep, stand)) return;
+  const energy = creep.store[RESOURCE_ENERGY];
+  if (energy <= creep.getActiveBodyparts(WORK) * 2) {
+    const amount = refillAmount(box.store[RESOURCE_ENERGY], logistics.controllerWithdrawn, creep.store.getFreeCapacity(RESOURCE_ENERGY));
+    if (amount > 0 && creep.withdraw(box, RESOURCE_ENERGY, amount) === OK) logistics.controllerWithdrawn += amount;
+  }
+  if (energy > 0) creep.upgradeController(controller);
+}
+
+function runMiner(creep: Creep, logistics: LogisticsState, job: MineJob): void {
+  const mine = logistics.mines[job];
+  if (!mine) return;
+  if (logistics.workers.get(job)?.[0] !== creep) {
+    moveToTile(creep, { x: mine.box.pos.x, y: mine.box.pos.y + 2 });
+    return;
+  }
+  if (!moveToTile(creep, logistics.layout.mines[job].box)) return;
+  const energy = creep.store[RESOURCE_ENERGY] ?? 0;
+  const free = mine.box.store.getFreeCapacity(RESOURCE_ENERGY);
+  if (energy > 0 && mine.box.hitsMax - mine.box.hits >= 5000) {
+    creep.repair(mine.box);
+    return;
+  }
+  if (energy > 0 && free > 0) creep.transfer(mine.box, RESOURCE_ENERGY, Math.min(energy, free));
+  if (mine.source.energy > 0 && free >= creep.getActiveBodyparts(WORK) * HARVEST_POWER + energy) creep.harvest(mine.source);
+}
+
+function runBuilder(creep: Creep, state: RoomState, logistics: LogisticsState, hub: StructureContainer): void {
+  const { controllerSite, layout } = logistics;
+  const energy = creep.store[RESOURCE_ENERGY];
+  if (controllerSite) {
+    if (moveToTile(creep, layout.assemblyStand) && energy > 0) creep.build(controllerSite);
+    return;
+  }
+
+  const sites = state.constructionSites.filter(({ my }) => my);
+  const siteId = pickBuildTargetId(sites, { sources: state.sources, spawns: state.spawns });
+  const site = sites.find(({ id }) => id === siteId);
+  const repair = site
+    ? undefined
+    : pickRepairTarget([...state.containers, ...(state.roads ?? []), ...state.structures], (target) => creep.pos.getRangeTo(target));
+  const target = site ?? repair;
+  if (!target) {
+    moveToTile(creep, layout.builderStand);
+    return;
+  }
+
+  const stand = new RoomPosition(layout.builderStand.x, layout.builderStand.y, state.room.name);
+  const nearStand = stand.inRangeTo(target, 3);
+  if (energy === 0) creep.memory.filling = true;
+  if (creep.store.getFreeCapacity(RESOURCE_ENERGY) === 0) creep.memory.filling = false;
+  const workCost = creep.getActiveBodyparts(WORK) * (site ? BUILD_POWER : 1);
+
+  if (nearStand || creep.memory.filling) {
+    if (!moveToTile(creep, layout.builderStand)) return;
+    if (creep.memory.filling || (nearStand && energy <= 2 * workCost)) {
+      withdrawFromHub(creep, hub, logistics, 1);
+    }
+    if (energy === 0 || (!nearStand && creep.memory.filling)) return;
+  }
+  if (!creep.pos.inRangeTo(target, 3)) {
+    moveCreepTo(creep, target, { range: 3 });
+    return;
+  }
+  if (site) creep.build(site);
+  if (repair) creep.repair(repair);
+}
+
+export function runLogisticsWorker(creep: Creep, state: RoomState): boolean {
+  const logistics = state.logistics;
+  if (!logistics) return false;
+  const job = creep.memory.logisticsJob;
+  if (job === "controller-carrier" || job === "mine-carrier") {
+    if (logistics.workers.get(job)?.[0] !== creep) {
+      if (job === "controller-carrier") moveToTile(creep, logistics.layout.carrierWait);
+    } else if (job === "controller-carrier") runControllerCarrier(creep, state, logistics);
+    else runMineCarrier(creep, state, logistics);
+    return true;
+  }
+  if (job === "mine-east" || job === "mine-west") {
+    runMiner(creep, logistics, job);
+    return true;
+  }
+  const controller = state.room.controller;
+  if ((job === "upgrade-east" || job === "upgrade-west") && logistics.controllerBox && controller) {
+    runUpgrader(creep, logistics, job, logistics.controllerBox, controller);
+    return true;
+  }
+  if (creep.memory.role === CreepRole.BUILDER && logistics.hub) {
+    if (logistics.builders[0] === creep) runBuilder(creep, state, logistics, logistics.hub);
+    else moveToTile(creep, logistics.layout.builderWait);
+    return true;
+  }
+  return false;
+}

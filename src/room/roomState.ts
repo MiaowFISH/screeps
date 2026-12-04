@@ -1,10 +1,12 @@
 import { MIN_PICKUP_ENERGY } from "./energy.js";
+import { collectLogistics, type LogisticsState } from "./logistics.js";
 
 /**
  * 每 tick 每房只采集一次的只读快照。
  * role、tower、spawn 共用同一份 find 结果，避免各自 room.find。
  */
 export interface RoomState {
+  logistics?: LogisticsState;
   room: Room;
   creeps: Creep[];
   sources: Source[];
@@ -135,7 +137,9 @@ export function collectRoomState(room: Room, creeps: Creep[]): RoomState {
   const allStructures = room.find(FIND_STRUCTURES);
   const containers = allStructures.filter((structure): structure is StructureContainer => structure.structureType === STRUCTURE_CONTAINER);
   const roads = allStructures.filter((structure): structure is StructureRoad => structure.structureType === STRUCTURE_ROAD);
-  const droppedEnergy = room.find(FIND_DROPPED_RESOURCES, { filter: (resource) => resource.resourceType === RESOURCE_ENERGY && resource.amount >= MIN_PICKUP_ENERGY });
+  const droppedEnergy = room.find(FIND_DROPPED_RESOURCES, {
+    filter: (resource) => resource.resourceType === RESOURCE_ENERGY && resource.amount >= MIN_PICKUP_ENERGY,
+  });
   const tombstones = room.find(FIND_TOMBSTONES);
 
   // 没有 tower 的房间不需要维修候选，避免无谓的全结构过滤。
@@ -148,7 +152,7 @@ export function collectRoomState(room: Room, creeps: Creep[]): RoomState {
     sources.sort((a, b) => spawn.pos.getRangeTo(a) - spawn.pos.getRangeTo(b));
   }
 
-  return {
+  const state: RoomState = {
     room,
     creeps,
     sources,
@@ -165,4 +169,6 @@ export function collectRoomState(room: Room, creeps: Creep[]): RoomState {
     spawningMemories,
     claimedStandKeys: new Set<string>(),
   };
+  state.logistics = collectLogistics(state);
+  return state;
 }

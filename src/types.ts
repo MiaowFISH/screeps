@@ -1,3 +1,5 @@
+import type { LogisticsJob, MineJob } from "./room/logisticsLayout.js";
+
 declare global {
   /** 单房间配置；缺省视为启用。 */
   interface RoomConfig {
@@ -69,6 +71,8 @@ declare global {
 
   interface CreepMemory {
     role?: string;
+    logisticsJob?: LogisticsJob;
+    logisticsMine?: MineJob;
     room?: string;
     building?: boolean;
     working?: boolean;
@@ -90,4 +94,5 @@ export enum CreepRole {
   BUILDER = "Builder",
   UPGRADER = "Upgrader",
   HARVESTER = "Harvester",
+  CARRIER = "Carrier",
 }

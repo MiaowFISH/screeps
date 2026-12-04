@@ -2,6 +2,7 @@ import { CreepRole } from "../types.js";
 import { getBodyCost, getCreepBody } from "../utils/body.js";
 import { buildMovementMatrix, countBodyParts } from "../utils/path.js";
 import { SPAWN_ENERGY_RESERVE } from "./energy.js";
+import { runLogisticsSpawn } from "./logistics.js";
 import { collectBlockingStructureKeys, collectCountedMemories, findBlockingStructures, type RoomState } from "./roomState.js";
 
 /**
@@ -32,7 +33,7 @@ export interface RoleTargets {
   upgrader: number;
 }
 
-export type RoleCounts = Record<CreepRole, number>;
+export type RoleCounts = Record<Exclude<CreepRole, CreepRole.CARRIER>, number>;
 
 /** 根据房间能量容量决定人口目标。 */
 export function getRoleTargets(energyCapacityAvailable: number): RoleTargets {
@@ -305,6 +306,7 @@ function clearSpawnWait(memory: RoomMemory): void {
  */
 export function runSpawn(state: RoomState): void {
   showSpawning(state.spawns);
+  if (runLogisticsSpawn(state)) return;
 
   const memories = collectCountedMemories(state.creeps, state.spawningMemories);
   const counts = countRoles(memories);

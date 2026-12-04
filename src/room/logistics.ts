@@ -1,0 +1,164 @@
+import { CreepRole } from "../types.js";
+import { getBodyCost, getCarrierBody, getCreepBody } from "../utils/body.js";
+import { SPAWN_ENERGY_RESERVE } from "./energy.js";
+import { LOGISTICS_LAYOUTS, MINE_JOBS, UPGRADE_JOBS, type LogisticsJob, type LogisticsLayout, type MineJob } from "./logisticsLayout.js";
+import type { RoomState } from "./roomState.js";
+
+export interface LogisticsState {
+  layout: LogisticsLayout;
+  hub?: StructureContainer;
+  controllerBox?: StructureContainer;
+  controllerSite?: ConstructionSite;
+  mines: Partial<Record<MineJob, { source: Source; box: StructureContainer }>>;
+  workers: Map<LogisticsJob, Creep[]>;
+  pending: ReadonlySet<LogisticsJob>;
+  builders: Creep[];
+  controllerWithdrawn: number;
+  hubWithdrawn: number;
+}
+
+export function sameTile(first: { x: number; y: number }, second: { x: number; y: number }): boolean {
+  return first.x === second.x && first.y === second.y;
+}
+
+export function collectLogistics(state: RoomState): LogisticsState | undefined {
+  const layout = LOGISTICS_LAYOUTS[state.room.name];
+  if (!layout || (state.room.controller?.level ?? 0) < 2) return;
+  const hub = state.containers.find(({ pos }) => sameTile(pos, layout.hub));
+  const controllerBox = state.containers.find(({ pos }) => sameTile(pos, layout.controllerBox));
+  const controllerSite = state.constructionSites.find(
+    ({ my, pos, structureType }) => my && structureType === STRUCTURE_CONTAINER && sameTile(pos, layout.controllerBox),
+  );
+  const mines: LogisticsState["mines"] = {};
+  for (const job of MINE_JOBS) {
+    const plan = layout.mines[job];
+    const source = state.sources.find(({ pos }) => sameTile(pos, plan.source));
+    const box = state.containers.find(({ pos }) => sameTile(pos, plan.box));
+    if (source && box) mines[job] = { source, box };
+  }
+
+  const pending = new Set(state.spawningMemories.flatMap(({ logisticsJob }) => (logisticsJob ? [logisticsJob] : [])));
+  const workers = new Map<LogisticsJob, Creep[]>();
+  const builders = [];
+  const unassignedUpgraders = [];
+  for (const creep of state.creeps) {
+    if (creep.spawning) continue;
+    const job = creep.memory.logisticsJob;
+    if (job) workers.set(job, [...(workers.get(job) ?? []), creep]);
+    else if (creep.memory.role === CreepRole.UPGRADER) unassignedUpgraders.push(creep);
+    else if (creep.memory.role === CreepRole.BUILDER) builders.push(creep);
+  }
+  if (controllerBox) {
+    for (const job of UPGRADE_JOBS) {
+      if (pending.has(job) || workers.has(job)) continue;
+      const creep = unassignedUpgraders.shift();
+      if (!creep) break;
+      creep.memory.logisticsJob = job;
+      workers.set(job, [creep]);
+    }
+  }
+  for (const creeps of workers.values()) creeps.sort((left, right) => (left.ticksToLive ?? Infinity) - (right.ticksToLive ?? Infinity));
+  return { layout, hub, controllerBox, controllerSite, mines, workers, pending, builders, controllerWithdrawn: 0, hubWithdrawn: 0 };
+}
+
+export function getLogisticsBody(job: LogisticsJob | CreepRole.BUILDER, capacity: number, maxTier: boolean): BodyPartConstant[] {
+  if (job === "controller-carrier") return getCarrierBody(maxTier ? 8 : 7, 4, capacity);
+  if (job === "mine-carrier") return getCarrierBody(6, 3, capacity);
+  if (job === "mine-east" || job === "mine-west") return [WORK, WORK, WORK, WORK, WORK, ...(maxTier ? [CARRY] : []), MOVE];
+  if (job === CreepRole.BUILDER) return [WORK, WORK, WORK, CARRY, CARRY, MOVE];
+  return [WORK, WORK, WORK, WORK, ...(maxTier ? [WORK] : []), CARRY, MOVE];
+}
+
+export function refillAmount(stock: number, reserved: number, free: number): number {
+  return Math.max(0, Math.min(stock - reserved, free));
+}
+
+export function withdrawFromHub(creep: Creep, hub: StructureContainer, logistics: LogisticsState, minimum: number, reserve = 200): void {
+  const amount = refillAmount(hub.store[RESOURCE_ENERGY], reserve + logistics.hubWithdrawn, creep.store.getFreeCapacity(RESOURCE_ENERGY));
+  if (amount > 0 && amount >= minimum && creep.withdraw(hub, RESOURCE_ENERGY, amount) === OK) logistics.hubWithdrawn += amount;
+}
+
+interface Assignment {
+  role: CreepRole;
+  job?: LogisticsJob;
+  source?: Source;
+  emergency?: boolean;
+}
+
+function needsWorker(logistics: LogisticsState, job: LogisticsJob, lead: number): boolean {
+  if (logistics.pending.has(job)) return false;
+  const workers = logistics.workers.get(job) ?? [];
+  return workers.length === 0 || (workers.length === 1 && (workers[0].ticksToLive ?? Infinity) <= lead);
+}
+
+function nextAssignment(state: RoomState, logistics: LogisticsState): Assignment | undefined {
+  const shortActive = logistics.workers.has("mine-carrier");
+  const legacy = [...state.creeps.filter(({ spawning }) => !spawning).map(({ memory }) => memory), ...state.spawningMemories];
+  const mobile = legacy.filter(({ role, logisticsJob }) => role === CreepRole.HARVESTER && !logisticsJob);
+  const availableMines = MINE_JOBS.filter((job) => logistics.mines[job]);
+  const activeMines = new Set(MINE_JOBS.filter((job) => shortActive && logistics.workers.has(job)).map((job) => logistics.mines[job]?.source.id));
+  const mobileSources = state.sources.filter(({ id }) => !activeMines.has(id));
+  const pendingBuilder = state.spawningMemories.some(({ role }) => role === CreepRole.BUILDER);
+  const canRefill = mobile.length > 0 || (shortActive && availableMines.length > 0);
+  if (!canRefill && logistics.pending.has("mine-carrier")) return;
+  if (!canRefill && availableMines.some((job) => logistics.mines[job]!.box.store[RESOURCE_ENERGY] > 0) && needsWorker(logistics, "mine-carrier", 35)) {
+    return { role: CreepRole.CARRIER, job: "mine-carrier", emergency: true };
+  }
+  if (!canRefill) return { role: CreepRole.HARVESTER, source: state.sources[0], emergency: true };
+
+  if (logistics.controllerSite && logistics.builders.length === 0 && !pendingBuilder) return { role: CreepRole.BUILDER };
+  if ((logistics.controllerSite || logistics.controllerBox) && needsWorker(logistics, "controller-carrier", 60)) {
+    return { role: CreepRole.CARRIER, job: "controller-carrier" };
+  }
+  if (logistics.controllerBox) {
+    for (const job of UPGRADE_JOBS) {
+      if (needsWorker(logistics, job, 75)) return { role: CreepRole.UPGRADER, job };
+    }
+  } else if (!legacy.some(({ role }) => role === CreepRole.UPGRADER)) {
+    return { role: CreepRole.UPGRADER };
+  }
+  if (availableMines.length && needsWorker(logistics, "mine-carrier", 45)) return { role: CreepRole.CARRIER, job: "mine-carrier" };
+  if (shortActive) {
+    for (const job of availableMines) {
+      if (needsWorker(logistics, job, 65)) return { role: CreepRole.HARVESTER, job, source: logistics.mines[job]!.source };
+    }
+  }
+  for (const source of mobileSources) {
+    if (mobile.filter(({ sourceId }) => sourceId === source.id).length < 2) {
+      return { role: CreepRole.HARVESTER, source };
+    }
+  }
+  const needsBuild =
+    state.constructionSites.some(({ my }) => my) || [...state.containers, ...(state.roads ?? [])].some(({ hits, hitsMax }) => hits < hitsMax * 0.8);
+  if (needsBuild && logistics.builders.length === 0 && !pendingBuilder) return { role: CreepRole.BUILDER };
+}
+
+export function runLogisticsSpawn(state: RoomState): boolean {
+  const logistics = state.logistics;
+  const capacity = state.room.energyCapacityAvailable;
+  if (!logistics || capacity < 550 || (!logistics.hub && logistics.workers.size === 0)) return false;
+  const assignment = nextAssignment(state, logistics);
+  state.spawnReserve = SPAWN_ENERGY_RESERVE;
+  if (!assignment) return true;
+
+  const { role, job, source, emergency } = assignment;
+  const available = state.room.energyAvailable;
+  const maxTier = capacity >= 600 && (state.room.controller?.level ?? 0) >= 3;
+  const budget = emergency ? available : capacity;
+  const body = job ? getLogisticsBody(job, budget, maxTier) : role === CreepRole.BUILDER ? getLogisticsBody(role, budget, maxTier) : getCreepBody(role, budget);
+  const cost = getBodyCost(body);
+  state.spawnReserve = Math.max(state.spawnReserve, cost);
+  const spawn = state.spawns.find(({ spawning }) => !spawning);
+  if (!spawn || body.length === 0 || available < cost) return true;
+
+  const memory: CreepMemory = { role, room: state.room.name, logisticsJob: job };
+  if (source) {
+    memory.sourceId = source.id;
+    memory.workParts = body.filter((part) => part === WORK).length;
+  }
+  const name = `${role}_${state.room.name}_${Game.time}`;
+  const result = spawn.spawnCreep(body, name, { memory });
+  if (result === OK) console.log(`[spawn] ${state.room.name}/${spawn.name} -> ${name}`);
+  else if (result !== ERR_NOT_ENOUGH_ENERGY) console.log(`[spawn] ${state.room.name}/${spawn.name} -> ${name} failed: ${result}`);
+  return true;
+}

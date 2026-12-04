@@ -698,9 +698,13 @@ function collectAccessBlocked(state: RoomState): Set<string> {
  * 蓝图容器数也纳入签名，代码热更新撤掉/增加容器时不会沿用旧缓存。
  * 每 tick 最多一个动作；数量不变且上一轮没有动作时，重算必然还是 “none”。
  */
-function blueprintPlanSignature(state: RoomState, blueprint: RoomBlueprint, mySiteCount: number, roadCount: number, containerCount: number): string {
+function blueprintPlanSignature(state: RoomState, blueprint: RoomBlueprint, mySiteCount: number, roadCount: number): string {
   const rcl = state.room.controller?.level ?? 0;
-  return `blueprint:${blueprint.rcl}:${rcl}:${state.structures.length}:${mySiteCount}:${roadCount}:${containerCount}:${blueprint.containers?.length ?? 0}:${blueprint.removedContainers?.length ?? 0}`;
+  const containers = state.containers
+    .map(({ pos }) => positionKey(pos.x, pos.y))
+    .sort()
+    .join(";");
+  return `blueprint:${blueprint.rcl}:${rcl}:${state.structures.length}:${mySiteCount}:${roadCount}:${containers}:${blueprint.containers?.length ?? 0}`;
 }
 
 /**
@@ -720,7 +724,7 @@ function planBlueprintConstruction(state: RoomState, blueprint: RoomBlueprint): 
   }
   // road/container 是中立结构，不在 FIND_MY_STRUCTURES 里；签名必须包含它们，否则掉落后仍会命中缓存。
   // 无 roads 快照时用 -1 占位，避免签名检查前额外 find 一次。
-  const signature = blueprintPlanSignature(state, blueprint, mySiteCount, state.roads?.length ?? -1, state.containers.length);
+  const signature = blueprintPlanSignature(state, blueprint, mySiteCount, state.roads?.length ?? -1);
   if (planSignatures.get(cacheKey) === signature) return false;
 
   const terrain = collectTerrainSnapshot(state.room);
@@ -732,7 +736,11 @@ function planBlueprintConstruction(state: RoomState, blueprint: RoomBlueprint): 
     x: site.pos.x,
     y: site.pos.y,
   }));
-  const action = nextBlueprintAction(blueprint, built, sites, terrain, mySiteCount);
+  const action = nextBlueprintAction(blueprint, built, sites, terrain, mySiteCount, {
+    rcl: state.room.controller?.level ?? 0,
+    roads: new Set(roads.map(({ pos }) => `${pos.x},${pos.y}`)),
+    containers: new Set(state.containers.map(({ pos }) => `${pos.x},${pos.y}`)),
+  });
 
   if (action.kind === "remove") {
     const site = state.constructionSites.find((candidate) => candidate.id === action.siteId);

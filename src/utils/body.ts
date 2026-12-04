@@ -24,7 +24,15 @@ export function getBodyCost(body: readonly BodyPartConstant[]): number {
   return cost;
 }
 
+export function getCarrierBody(carry: number, move: number, energy: number): BodyPartConstant[] {
+  const parts = Math.min(carry + move, Math.floor(energy / 50));
+  if (parts < 2) return [];
+  const cargo = Math.min(carry, Math.floor((parts * 2) / 3));
+  return [...Array.from({ length: cargo }, () => CARRY), ...Array.from({ length: parts - cargo }, () => MOVE)];
+}
+
 export function getCreepBody(role: CreepRole, energy: number): BodyPartConstant[] {
+  if (role === CreepRole.CARRIER) return getCarrierBody(energy >= 600 ? 8 : 7, 4, energy);
   const basicBody: BodyPartConstant[] = [WORK, CARRY, MOVE];
 
   if (energy >= FULL_BODY_ENERGY) {

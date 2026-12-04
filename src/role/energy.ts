@@ -191,7 +191,7 @@ function withdrawFromGroup<T extends EnergyPickup & Structure>(creep: Creep, tar
  * 组内最近目标失败时换下一个候选，不把本次 tick 让给采集。
  * 返回 true 表示本 tick 已处理（在移动或已取到能量）；没有额度或没有目标时交给采集。
  */
-export function withdrawEnergy(creep: Creep, state: RoomState): boolean {
+export function withdrawEnergy(creep: Creep, state: RoomState, acceptContainer?: (container: StructureContainer) => boolean): boolean {
   const freeCapacity = creep.store.getFreeCapacity(RESOURCE_ENERGY);
   if (freeCapacity <= 0) return false;
 
@@ -207,7 +207,7 @@ export function withdrawEnergy(creep: Creep, state: RoomState): boolean {
     }
   }
 
-  const containerTargets = filterEnergyPickups(state.containers, freeCapacity);
+  const containerTargets = filterEnergyPickups(acceptContainer ? state.containers.filter(acceptContainer) : state.containers, freeCapacity);
   if (withdrawFromGroup(creep, containerTargets, freeCapacity)) return true;
 
   const storageTargets = filterEnergyPickups(

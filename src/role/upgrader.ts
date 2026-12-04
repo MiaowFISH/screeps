@@ -31,7 +31,8 @@ export const run = (creep: Creep, state: RoomState): void => {
 
   if (creep.memory.filling !== false && freeCapacity > 0) {
     creep.memory.filling = true;
-    if (withdrawEnergy(creep, state)) return;
+    const logistics = state.logistics;
+    if (withdrawEnergy(creep, state, logistics?.hub ? (container) => container.id === logistics.hub?.id : undefined)) return;
     // 容器/extension 暂时没有能量：就地等补满，绝不带着零头出发。
     creep.say("⏳");
     return;

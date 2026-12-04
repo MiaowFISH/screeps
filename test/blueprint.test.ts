@@ -17,9 +17,20 @@ function key(x: number, y: number): string {
   return `${x},${y}`;
 }
 
+function pointKeys(points: ReadonlyArray<{ x: number; y: number }>): string[] {
+  return points.map(({ x, y }) => key(x, y));
+}
+
 function blueprintTerrain(target: RoomBlueprint): BlueprintTerrain {
   const plain = new Set<string>();
-  for (const point of [...target.extensions, ...target.roads, ...(target.containers ?? []), ...(target.removedContainers ?? [])]) {
+  for (const point of [
+    ...target.extensions,
+    ...target.roads,
+    ...(target.containers ?? []),
+    ...(target.rcl3Extensions ?? []),
+    ...(target.rcl3Containers ?? []),
+    ...(target.removedContainers ?? []),
+  ]) {
     plain.add(key(point.x, point.y));
   }
   return { plain, swamp: new Set(), wall: new Set() };
@@ -89,9 +100,39 @@ describe("nextBlueprintAction / E28S57", () => {
       y: firstContainer.y,
     });
 
-    // 唯一一个 container 已有工地后，蓝图不再产生新动作。
     sites.push(site("container-0", firstContainer.x, firstContainer.y, "container"));
+    expect(nextBlueprintAction(blueprint, built, sites, terrain, sites.length)).toEqual({ kind: "build", structureType: "container", x: 25, y: 14 });
+    sites.push(site("controller-box", 25, 14, "container"));
     expect(nextBlueprintAction(blueprint, built, sites, terrain, sites.length)).toEqual({ kind: "none" });
+  });
+
+  it("plans RCL3 capacity and restores mine containers and roads independently on shared tiles", () => {
+    const roads = new Set(pointKeys(blueprint.roads));
+    const containers = new Set(pointKeys(blueprint.containers ?? []));
+    const built = new Set([...roads, ...containers, ...pointKeys(blueprint.extensions)]);
+    const terrain = blueprintTerrain(blueprint);
+    expect(nextBlueprintAction(blueprint, built, [], terrain, 0, { rcl: 2, roads, containers })).toEqual({ kind: "none" });
+    expect(nextBlueprintAction(blueprint, built, [], terrain, 0, { rcl: 3, roads, containers })).toEqual({
+      kind: "build",
+      structureType: "extension",
+      x: 29,
+      y: 29,
+    });
+    for (const extension of pointKeys(blueprint.rcl3Extensions ?? [])) built.add(extension);
+    expect(nextBlueprintAction(blueprint, built, [], terrain, 0, { rcl: 3, roads, containers })).toEqual({
+      kind: "build",
+      structureType: "container",
+      x: 35,
+      y: 38,
+    });
+    containers.add("35,38");
+    roads.delete("35,38");
+    expect(nextBlueprintAction(blueprint, built, [], terrain, 0, { rcl: 3, roads, containers })).toEqual({
+      kind: "build",
+      structureType: "road",
+      x: 35,
+      y: 38,
+    });
   });
 
   it("skips blueprint cells that already have a built structure or a construction site", () => {

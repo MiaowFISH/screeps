@@ -1,6 +1,7 @@
 import { cleanInactiveRoomMemory, findDeadCreepMemoryNames, migrateMemory } from "./memory.js";
 import * as BuilderRole from "./role/builder.js";
 import * as HarvesterRole from "./role/harvester.js";
+import { runLogisticsWorker } from "./role/logisticsWorker.js";
 import * as UpgraderRole from "./role/upgrader.js";
 import { planConstruction } from "./room/build.js";
 import { isRoomEnabled } from "./room/config.js";
@@ -103,6 +104,8 @@ function handleOrphanCreeps(creeps: readonly Creep[], states: readonly RoomState
       creep.memory.room = target;
       delete creep.memory.sourceId;
       delete creep.memory.miningSpot;
+      delete creep.memory.logisticsJob;
+      delete creep.memory.logisticsMine;
       delete creep.memory.stuck;
       delete creep.memory.energyWaitTicks;
       console.log(`[orphan] ${creep.name}: adopted by ${target}`);
@@ -148,6 +151,7 @@ function runTick(): void {
   for (const state of states) {
     for (const creep of state.creeps) {
       if (creep.spawning) continue;
+      if (runLogisticsWorker(creep, state)) continue;
       getRoleRunner(creep.memory.role)?.(creep, state);
     }
   }

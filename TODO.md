@@ -7,15 +7,14 @@
 
 ## 进行中
 
-（无。E28S57 固定蓝图已部署；container 投递/取能策略已实现，待发布观察。）
+- E28S57 分阶段物流已实现，并已用私有服引擎回放施工交接、固定升级、矿箱与短驳取货。待公开世界灰度观察。
 
 ## 下一步
 
 - [ ] 私有服 staging profile：RCL3 房间 / 1 秒 tick / CPU 20，用于发布前回归；当前私有服没有 RCL3 房
 - [ ] e2e 增加 spawn 能量采样与 800 身体断言：连续采样确认 spawn/房间能量不归零、观察到 12 部件身体
 - [ ] e2e `creeps-non-decreasing` 容忍死亡→补孵的短暂 14→13→14，避免误报
-- [ ] container mining / hauler：蓝图只保留 1 个 container (31,32)（RCL0-8 可建）；`deliverEnergy` 已支持容器投递（ext 满后按 fill 填满一个），builder/upgrader 在容器建成后只从 container/storage 取能；下一步做 source container 直采与 hauler
-- [ ] builder 无工地时满载走 22 格到远处 controller 升级：当前会持续往返；评估是否改为基地待命，或只在没有 upgrader 时升级
+- [ ] E28S57 物流灰度：观察控制器箱 `(25,14)` 的施工、长驳往返和两名固定 Upgrader 的补货；RCL3 再观察矿箱 `(35,38)` / `(30,39)`、短驳和 Spawn 供能
 - [ ] 多房与跨 tick 房间缓存：当前每房每 tick 重新 find，规模上去需要评估 CPU
 - [ ] 关注列表：W22N18（RCL8，布局参考；未来情报/扩张观察对象）
 - [ ] 手动布局工具：admon84/screeps-room-planner（在线 URL 带 server=persistent&shard=shard3&room=E28S57 可直接导入地形与已建对象；导出 JSON，不直接建工地）

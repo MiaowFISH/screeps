@@ -1,4 +1,5 @@
 import type { Coord } from "./build.js";
+import { E28S57_LOGISTICS, MINE_JOBS } from "./logisticsLayout.js";
 
 /**
  * 固定房间蓝图：由玩家用 room planner 导出，代码只负责按顺序补齐工地。
@@ -12,8 +13,9 @@ export interface RoomBlueprint {
   sources: Coord[];
   extensions: Coord[];
   roads: Coord[];
-  /** 当前要建的 container；E28S57 只保留 (31,32)。 */
   containers?: Coord[];
+  rcl3Extensions?: Coord[];
+  rcl3Containers?: Coord[];
   /** 已从蓝图撤掉、但仍需清理旧工地的 container 格；不参与建造。 */
   removedContainers?: Coord[];
 }
@@ -78,8 +80,15 @@ export const ROOM_BLUEPRINTS: Record<string, RoomBlueprint> = {
       { x: 28, y: 30 },
       { x: 27, y: 29 },
     ],
-    // container 每个 5000 能量；只保留已经快建好的 (31,32)，其余四个撤掉并清理旧工地。
-    containers: [{ x: 31, y: 32 }],
+    containers: [E28S57_LOGISTICS.hub, E28S57_LOGISTICS.controllerBox],
+    rcl3Extensions: [
+      { x: 29, y: 29 },
+      { x: 30, y: 30 },
+      { x: 31, y: 31 },
+      { x: 32, y: 32 },
+      { x: 32, y: 33 },
+    ],
+    rcl3Containers: MINE_JOBS.map((job) => E28S57_LOGISTICS.mines[job].box),
     removedContainers: [
       { x: 28, y: 29 },
       { x: 29, y: 30 },
@@ -164,6 +173,8 @@ function blueprintPlan(blueprint: RoomBlueprint): BlueprintPlan {
   for (const point of blueprint.extensions) plannedKeys.add(blueprintKey(point));
   for (const point of blueprint.roads) plannedKeys.add(blueprintKey(point));
   for (const point of blueprint.containers ?? []) plannedKeys.add(blueprintKey(point));
+  for (const point of blueprint.rcl3Extensions ?? []) plannedKeys.add(blueprintKey(point));
+  for (const point of blueprint.rcl3Containers ?? []) plannedKeys.add(blueprintKey(point));
 
   const removedContainerKeys = new Set<string>();
   for (const point of blueprint.removedContainers ?? []) removedContainerKeys.add(blueprintKey(point));
@@ -201,6 +212,7 @@ export function nextBlueprintAction(
   sites: readonly BlueprintSite[],
   terrain: BlueprintTerrain,
   siteCount: number,
+  runtime?: { rcl: number; roads: ReadonlySet<string>; containers: ReadonlySet<string> },
 ): BlueprintAction {
   const { plannedKeys, removedContainerKeys, orderedRoads } = blueprintPlan(blueprint);
 
@@ -229,7 +241,7 @@ export function nextBlueprintAction(
 
   for (const point of orderedRoads) {
     const key = blueprintKey(point);
-    if (built.has(key) || siteKeys.has(key)) continue;
+    if (siteKeys.has(key) || runtime?.roads.has(key) || (built.has(key) && !runtime?.containers.has(key))) continue;
     if (terrain.wall.has(key)) continue;
     if (!terrain.plain.has(key) && !terrain.swamp.has(key)) continue;
     return { kind: "build", structureType: "road", x: point.x, y: point.y };
@@ -242,13 +254,23 @@ export function nextBlueprintAction(
     return { kind: "build", structureType: "extension", x: point.x, y: point.y };
   }
 
-  for (const point of blueprint.containers ?? []) {
+  const nextContainer = (points: readonly Coord[]): BlueprintAction | undefined => {
+    for (const point of points) {
+      const key = blueprintKey(point);
+      if (siteKeys.has(key) || runtime?.containers.has(key) || (built.has(key) && !runtime?.roads.has(key))) continue;
+      if (terrain.wall.has(key) || (!terrain.plain.has(key) && !terrain.swamp.has(key))) continue;
+      return { kind: "build", structureType: "container", x: point.x, y: point.y };
+    }
+  };
+  const initialContainer = nextContainer(blueprint.containers ?? []);
+  if (initialContainer) return initialContainer;
+
+  if ((runtime?.rcl ?? blueprint.rcl) < 3) return { kind: "none" };
+  for (const point of blueprint.rcl3Extensions ?? []) {
     const key = blueprintKey(point);
     if (built.has(key) || siteKeys.has(key)) continue;
-    if (terrain.wall.has(key)) continue;
-    if (!terrain.plain.has(key) && !terrain.swamp.has(key)) continue;
-    return { kind: "build", structureType: "container", x: point.x, y: point.y };
+    if (terrain.wall.has(key) || !terrain.plain.has(key)) continue;
+    return { kind: "build", structureType: "extension", x: point.x, y: point.y };
   }
-
-  return { kind: "none" };
+  return nextContainer(blueprint.rcl3Containers ?? []) ?? { kind: "none" };
 }
