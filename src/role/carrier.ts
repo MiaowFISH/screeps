@@ -1,10 +1,14 @@
 import type { Coord } from "../room/build.js";
+import { TOWER_ENERGY_PRIORITY_THRESHOLD } from "../room/energy.js";
 import { sameTile, withdrawFromHub, type LogisticsState } from "../room/logistics.js";
 import { MINE_JOBS } from "../room/logisticsLayout.js";
 import type { RoomState } from "../room/roomState.js";
 import { CreepRole } from "../types.js";
 import { moveCreepTo } from "../utils/path.js";
 import { deliverEnergy } from "./energy.js";
+
+const CONTROLLER_LOW_ENERGY = 350;
+const TOWER_DELIVERY_BUDGET = 50;
 
 export function moveToTile(creep: Creep, tile: Coord): boolean {
   if (sameTile(creep.pos, tile)) return true;
@@ -30,7 +34,14 @@ export function runControllerCarrier(creep: Creep, state: RoomState, logistics: 
       if (hub && moveToTile(creep, longLoad)) creep.transfer(hub, RESOURCE_ENERGY);
       return;
     }
-    if (!moveToTile(creep, layout.longUnload)) return;
+    if (!moveToTile(creep, layout.longUnload)) {
+      const spare = TOWER_DELIVERY_BUDGET - creep.store.getFreeCapacity(RESOURCE_ENERGY);
+      if (!emergency && controllerBox && controllerBox.store[RESOURCE_ENERGY] >= CONTROLLER_LOW_ENERGY && spare > 0) {
+        const tower = state.towers.find((target) => target.store[RESOURCE_ENERGY] < TOWER_ENERGY_PRIORITY_THRESHOLD && creep.pos.isNearTo(target));
+        if (tower) creep.transfer(tower, RESOURCE_ENERGY, Math.min(spare, TOWER_ENERGY_PRIORITY_THRESHOLD - tower.store[RESOURCE_ENERGY]));
+      }
+      return;
+    }
     if (controllerBox) {
       creep.transfer(controllerBox, RESOURCE_ENERGY);
     } else {
@@ -49,7 +60,7 @@ export function runControllerCarrier(creep: Creep, state: RoomState, logistics: 
   if (!needsDelivery && !emergency) return;
   if ((creep.ticksToLive ?? Infinity) < 19 && !emergency) return;
   const capacity = creep.store.getFreeCapacity(RESOURCE_ENERGY);
-  const minimum = emergency || (controllerBox && controllerBox.store[RESOURCE_ENERGY] < 350) ? Math.min(100, capacity) : capacity;
+  const minimum = emergency || (controllerBox && controllerBox.store[RESOURCE_ENERGY] < CONTROLLER_LOW_ENERGY) ? Math.min(100, capacity) : capacity;
   withdrawFromHub(creep, hub, logistics, minimum, emergency ? 0 : undefined);
 }
 

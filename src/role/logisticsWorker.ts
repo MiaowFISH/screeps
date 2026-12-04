@@ -1,11 +1,14 @@
 import { pickBuildTargetId } from "../room/build.js";
+import { SPAWN_ENERGY_RESERVE } from "../room/energy.js";
 import { refillAmount, withdrawFromHub, type LogisticsState } from "../room/logistics.js";
 import type { MineJob, UpgradeJob } from "../room/logisticsLayout.js";
 import { pickRepairTarget } from "../room/maintenance.js";
+import { harvestAtSpot } from "../room/mining.js";
 import type { RoomState } from "../room/roomState.js";
 import { CreepRole } from "../types.js";
 import { moveCreepTo } from "../utils/path.js";
 import { moveToTile, runControllerCarrier, runMineCarrier } from "./carrier.js";
+import { isWorking } from "./energy.js";
 
 function runUpgrader(creep: Creep, logistics: LogisticsState, job: UpgradeJob, box: StructureContainer, controller: StructureController): void {
   const stand = logistics.layout.upgrades[job];
@@ -48,7 +51,7 @@ function runBuilder(creep: Creep, state: RoomState, logistics: LogisticsState, h
     return;
   }
 
-  const sites = state.constructionSites.filter(({ my }) => my);
+  const sites = logistics.builderSites;
   const siteId = pickBuildTargetId(sites, { sources: state.sources, spawns: state.spawns });
   const site = sites.find(({ id }) => id === siteId);
   const repair = site
@@ -84,6 +87,15 @@ function runBuilder(creep: Creep, state: RoomState, logistics: LogisticsState, h
 export function runLogisticsWorker(creep: Creep, state: RoomState): boolean {
   const logistics = state.logistics;
   if (!logistics) return false;
+  const project = logistics.mineConstruction;
+  if (project?.harvester === creep && creep.pos.isNearTo(project.source) && state.room.energyAvailable >= (state.spawnReserve ?? SPAWN_ENERGY_RESERVE)) {
+    const building = isWorking(creep.memory.building === true, creep.store[RESOURCE_ENERGY], creep.store.getFreeCapacity());
+    creep.memory.building = building;
+    creep.memory.working = false;
+    if (building) creep.build(project.site);
+    else harvestAtSpot(creep, project.source, state);
+    return true;
+  }
   const job = creep.memory.logisticsJob;
   if (job === "controller-carrier" || job === "mine-carrier") {
     if (logistics.workers.get(job)?.[0] !== creep) {

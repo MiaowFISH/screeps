@@ -124,6 +124,7 @@ function findReturnSource(creep: Creep, state: RoomState): Source | undefined {
  * @param state 本房间本 tick 的共享快照
  */
 export const run = (creep: Creep, state: RoomState): void => {
+  if (creep.memory.building !== undefined) delete creep.memory.building;
   // 满仓才进入投递态，之后一直用到 0 才回采，避免升级/建造一 tick 就跑回去。
   const hauling = isWorking(creep.memory.working === true, creep.store[RESOURCE_ENERGY], creep.store.getFreeCapacity());
   creep.memory.working = hauling;
@@ -173,7 +174,7 @@ export const run = (creep: Creep, state: RoomState): void => {
 
     // Priority 2: 与 builder 共用同一目标：进度比例最高者，比例相同 extension → road → 其它。
     // 先选出 fallback，投递时用完整行程比较是否值得折返，而不是有空位就掉头。
-    const constructionSites = state.constructionSites;
+    const constructionSites = state.logistics?.hub ? state.logistics.builderSites : state.constructionSites;
     const buildTargetId = constructionSites.length > 0 ? pickBuildTargetId(constructionSites, { sources: state.sources, spawns: state.spawns }) : undefined;
     const buildTarget = buildTargetId ? constructionSites.find((site) => site.id === buildTargetId) : undefined;
     const controller = creep.room.controller;

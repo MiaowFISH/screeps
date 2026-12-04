@@ -5,6 +5,12 @@ import { SPAWN_ENERGY_RESERVE } from "./energy.js";
 import { LOGISTICS_LAYOUTS, MINE_JOBS, selectLongLoad, UPGRADE_JOBS, type LogisticsJob, type LogisticsLayout, type MineJob } from "./logisticsLayout.js";
 import type { RoomState } from "./roomState.js";
 
+interface MineConstruction {
+  source: Source;
+  site: ConstructionSite;
+  harvester: Creep;
+}
+
 export interface LogisticsState {
   layout: LogisticsLayout;
   longLoad: Coord;
@@ -12,6 +18,8 @@ export interface LogisticsState {
   controllerBox?: StructureContainer;
   controllerSite?: ConstructionSite;
   mines: Partial<Record<MineJob, { source: Source; box: StructureContainer }>>;
+  mineConstruction?: MineConstruction;
+  builderSites: ConstructionSite[];
   workers: Map<LogisticsJob, Creep[]>;
   pending: ReadonlySet<LogisticsJob>;
   builders: Creep[];
@@ -37,12 +45,25 @@ export function collectLogistics(state: RoomState): LogisticsState | undefined {
   const controllerSite = state.constructionSites.find(
     ({ my, pos, structureType }) => my && structureType === STRUCTURE_CONTAINER && sameTile(pos, layout.controllerBox),
   );
+  const sites = state.constructionSites.filter(({ my }) => my);
+  const mobileHarvesters = state.creeps.filter((creep) => !creep.spawning && creep.memory.role === CreepRole.HARVESTER && !creep.memory.logisticsJob);
   const mines: LogisticsState["mines"] = {};
+  const mineProjects: MineConstruction[] = [];
   for (const job of MINE_JOBS) {
     const plan = layout.mines[job];
     const source = state.sources.find(({ pos }) => sameTile(pos, plan.source));
+    if (!source) continue;
     const box = state.containers.find(({ pos }) => sameTile(pos, plan.box));
-    if (source && box) mines[job] = { source, box };
+    if (box) {
+      mines[job] = { source, box };
+    } else if (hub) {
+      const site = sites.find(({ pos, structureType }) => structureType === STRUCTURE_CONTAINER && sameTile(pos, plan.box));
+      if (!site) continue;
+      const harvester = mobileHarvesters.find(
+        (creep) => creep.memory.sourceId === source.id && creep.getActiveBodyparts(WORK) > 0 && creep.getActiveBodyparts(CARRY) > 0,
+      );
+      if (harvester) mineProjects.push({ source, site, harvester });
+    }
   }
 
   const pending = new Set(state.spawningMemories.flatMap(({ logisticsJob }) => (logisticsJob ? [logisticsJob] : [])));
@@ -66,8 +87,26 @@ export function collectLogistics(state: RoomState): LogisticsState | undefined {
     }
   }
   for (const creeps of workers.values()) creeps.sort((left, right) => (left.ticksToLive ?? Infinity) - (right.ticksToLive ?? Infinity));
+  // 每次只施工一座，至少留一名移动矿工或一条已接通的短驳线路供能。
+  const hasOtherSupply = mobileHarvesters.length > 1 || (workers.has("mine-carrier") && MINE_JOBS.some((job) => mines[job] && workers.has(job)));
+  const localProjects = hasOtherSupply ? mineProjects.sort((left, right) => right.site.progress - left.site.progress) : [];
+  const builderSites = sites.filter((site) => !localProjects.some((project) => project.site === site));
   const longLoad = selectLongLoad(layout, state.roads ?? []);
-  return { layout, longLoad, hub, controllerBox, controllerSite, mines, workers, pending, builders, controllerWithdrawn: 0, hubWithdrawn: 0 };
+  return {
+    layout,
+    longLoad,
+    hub,
+    controllerBox,
+    controllerSite,
+    mines,
+    mineConstruction: localProjects[0],
+    builderSites,
+    workers,
+    pending,
+    builders,
+    controllerWithdrawn: 0,
+    hubWithdrawn: 0,
+  };
 }
 
 export function getLogisticsBody(job: LogisticsJob | CreepRole.BUILDER, capacity: number, maxTier: boolean): BodyPartConstant[] {
@@ -145,8 +184,7 @@ function nextAssignment(state: RoomState, logistics: LogisticsState): Assignment
   } else if (!legacy.some(({ role }) => role === CreepRole.UPGRADER)) {
     return { role: CreepRole.UPGRADER };
   }
-  const needsBuild =
-    state.constructionSites.some(({ my }) => my) || [...state.containers, ...(state.roads ?? [])].some(({ hits, hitsMax }) => hits < hitsMax * 0.8);
+  const needsBuild = logistics.builderSites.length > 0 || [...state.containers, ...(state.roads ?? [])].some(({ hits, hitsMax }) => hits < hitsMax * 0.8);
   if (needsBuild && logistics.builders.length === 0 && !pendingBuilder) return { role: CreepRole.BUILDER };
 }
 
