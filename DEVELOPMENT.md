@@ -382,6 +382,15 @@ curl -H "X-Token: <token>" http://100.98.76.83:21025/api/user/memory
 
 跨 tick/战斗/扩张行为，先在私有服构造 scenario，再推 MMO。
 
+道路移动回归用私有服现有的 Screeps 引擎在独立进程结算。场景覆盖对向换位、堵塞解除后回到 road、装货位预留和占位格的地形成本。运行器使用内存中的房间数据，按 tick 打印两只 creep 的坐标。
+
+```bash
+bun x esbuild test/scenarios/movement-player.ts --bundle --format=cjs --outfile=.tmp/movement-scenario-player.cjs
+ssh root@100.98.76.83 'mkdir -p /root/screeps-world-server/.movement-scenario'
+scp test/scenarios/movement.cjs .tmp/movement-scenario-player.cjs root@100.98.76.83:/root/screeps-world-server/.movement-scenario/
+ssh root@100.98.76.83 'cd /root/screeps-world-server && export NVM_DIR=/root/.nvm && . "$NVM_DIR/nvm.sh" && nvm use >/dev/null && node .movement-scenario/movement.cjs .movement-scenario/movement-scenario-player.cjs'
+```
+
 ## 私有服链路体检
 
 按顺序真实执行，不要只看进程存活：

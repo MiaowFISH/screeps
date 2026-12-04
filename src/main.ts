@@ -11,7 +11,8 @@ import { runSpawn } from "./room/spawn.js";
 import { runTower } from "./room/tower.js";
 import { buildMemoryStats } from "./stats.js";
 import { CreepRole } from "./types.js";
-import { getMovementStats, reserveMovementTile } from "./utils/path.js";
+import { getMovementStats } from "./utils/path.js";
+import { flushMovement, reserveMovementTile } from "./utils/traffic.js";
 
 type RoleRunner = (creep: Creep, state: RoomState) => void;
 
@@ -160,6 +161,7 @@ function runTick(): void {
     }
   }
 
+  flushMovement();
   writeStats(states, Object.keys(Memory.creeps).length);
 }
 

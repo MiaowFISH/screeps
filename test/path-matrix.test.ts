@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { buildMovementMatrix, creepTileCost, movementTileCost, tileTimeCost } from "../src/utils/path";
+import { buildMovementMatrix, movementTileCost, tileTimeCost } from "../src/utils/path";
 
 class FakeCostMatrix {
   private readonly costs = new Map<string, number>();
@@ -56,10 +56,6 @@ function makeRoom(name: string, options: FakeRoomOptions = {}): Room {
   } as unknown as Room;
 }
 
-function fakeCreep(id: string, roomName: string, x: number, y: number, fatigue: number): Creep {
-  return { id, room: { name: roomName }, pos: { x, y }, fatigue } as unknown as Creep;
-}
-
 let gameTime = 1000;
 
 beforeEach(() => {
@@ -108,27 +104,14 @@ describe("buildMovementMatrix sharing", () => {
     expect(terrainCalls.count).toBe(readsAfterFirst);
   });
 
-  it("includes every creep in the room without ever overwriting 255", () => {
+  it("blocks terrain walls and structures", () => {
     const room = makeRoom("W3N1", {
       terrainAt: (x, y) => (x === 1 && y === 1 ? TERRAIN_MASK_WALL : 0),
       structures: [{ structureType: "spawn", pos: { x: 5, y: 1 } }],
     });
-    vi.stubGlobal("Game", {
-      time: gameTime,
-      creeps: {
-        moving: fakeCreep("moving", "W3N1", 2, 1, 5),
-        idle: fakeCreep("idle", "W3N1", 3, 1, 0),
-        elsewhere: fakeCreep("elsewhere", "W3N2", 4, 1, 0),
-        onStructure: fakeCreep("onStructure", "W3N1", 5, 1, 0),
-      },
-    });
-
     const matrix = buildMovementMatrix(room, 2, 1);
 
     expect(matrix.get(1, 1)).toBe(255);
-    expect(matrix.get(2, 1)).toBe(creepTileCost(5));
-    expect(matrix.get(3, 1)).toBe(creepTileCost(0));
-    expect(matrix.get(4, 1)).toBe(movementTileCost(2, "plain", 1));
     expect(matrix.get(5, 1)).toBe(255);
   });
 

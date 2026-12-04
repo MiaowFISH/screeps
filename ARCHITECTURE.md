@@ -53,11 +53,11 @@ builder 能量等待：builder 与 upgrader 一样装满才进入工作态——
 
 手动布局：不再自动拆墙、不再自动创建 road。`Memory.rooms[room].manualLayout` 为 true 时 `planConstruction` 直接返回；E28S57 已接入固定蓝图，因此蓝图分支先于该短路生效。人工墙（含 71 个 hits≈6M 的螺旋墙）在移动矩阵中与其它 blocking structure 一样是 255，是否拆除/改线由玩家决定，避免 builder 把时间耗在高血量墙上。road 工地只由玩家或蓝图放置；`collectRoadPositions` 仍把已建成 road 与手动 road 工地并入邻接判定，供 extension/tower/storage 的选址使用。
 
-统一移动：`src/utils/path.ts` 的 `moveCreepTo` 按 body 计算房间移动成本。己方 `OBSTACLE_OBJECT_TYPES` 工地在矩阵中设为 255，可走工地按所在地形计费。只有已建道路降低疲劳，矩阵再给道路减 1 点以打破同耗时的平局。共享矩阵保留 creep 占位的低成本，允许引擎在同一 tick 结算交换位置。零疲劳的 creep 若仍停在原格，下一次移动会复制共享矩阵，把其它 creep 占用的格子设为 255，用这份矩阵校验缓存并重新寻路。连续 3 tick 原地且找不到完整路径时，可尝试相邻的空闲格脱困，优先走向更接近目标的格子。
+统一移动：`src/utils/path.ts` 的 `moveCreepTo` 按 body、地形和固定障碍规划路线。己方 `OBSTACLE_OBJECT_TYPES` 工地在矩阵中设为 255，可走工地按所在地形计费。已建道路降低疲劳，矩阵再给道路减 1 点以打破同耗时的平局。同房寻路找不到完整路线时返回 `ERR_NO_PATH`，或在达到脱困阈值后尝试相邻空位。
 
-空载长驳正在当前装货位等待或取能时，tick 开始就把它所在格标成 255。新路径、缓存复用和引擎 `moveTo` 都避开这个格子。长驳装好货或离开后，下一 tick 恢复该格通常的占位成本。
+`src/utils/traffic.ts` 记录本 tick 的移动意图和装货位预留。零疲劳累计受阻 3 tick 后，角色仍先提交原定方向。所有角色运行完再检查下一格，互为下一步的两只 creep 由引擎同 tick 换位。其余受阻者临时避开占位，绕行只提交第一步。长驳装货位被预留时，当下一步会进入该格就立即绕行，预留每 tick 重新登记。
 
-跨 tick 复用的路径最长保留 50 tick。复用要求目标和 range 一致、当前格仍在路径上且剩余段可通行。到达目标时清理该路径和 `Memory.creeps[name].stuck`。`Memory.stats.movement` 记录新算路径数和转向数。PathFinder 可用 `range: 1` 到达不可站立对象的相邻格，调用方按交互距离传 range。
+跨 tick 复用的路径最长保留 50 tick。复用要求目标和 range 一致、当前格仍在路径上且剩余段可通行。临时绕行结束后可重新使用原路线，从偏离的位置出发时按共享矩阵重新寻路。到达目标时清理该路径和 `Memory.creeps[name].stuck`。`Memory.stats.movement` 记录新算路径数和转向数。PathFinder 可用 `range: 1` 到达不可站立对象的相邻格，调用方按交互距离传 range。
 
 ## 模块职责
 

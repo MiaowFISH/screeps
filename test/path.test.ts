@@ -7,7 +7,6 @@ import {
   countMoveParts,
   countNonMoveParts,
   countTurns,
-  creepTileCost,
   expandWaypoints,
   isWalkableConstructionSiteType,
   linePoints,
@@ -164,19 +163,6 @@ describe("pathRemainder", () => {
 
   it("returns undefined when the creep was pushed off the path", () => {
     expect(pathRemainder(path, { x: 9, y: 9 })).toBeUndefined();
-  });
-});
-
-describe("creepTileCost", () => {
-  it("keeps both creep tiers below plain and never treats a creep as a wall", () => {
-    expect(creepTileCost(4)).toBeLessThan(255);
-    expect(creepTileCost(0)).toBeLessThan(255);
-    expect(creepTileCost(4)).toBeLessThanOrEqual(creepTileCost(0));
-
-    // 直穿一个 creep 的单格成本必须低于绕一格 plain 的额外成本。
-    const plainCost = tileTimeCost(1, "plain");
-    expect(creepTileCost(4)).toBeLessThan(plainCost);
-    expect(creepTileCost(0)).toBeLessThan(plainCost);
   });
 });
 

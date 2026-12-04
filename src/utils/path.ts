@@ -1,4 +1,5 @@
 import { findBlockingStructures, isWalkableStructureType } from "../room/roomState.js";
+import { getMovementReservation, registerMovementStep, shouldDetour } from "./traffic.js";
 
 /** 与 RoomPosition 解耦的坐标；纯函数与 RoomPosition 都满足该结构。 */
 export interface PathPoint {
@@ -17,20 +18,6 @@ export const TILE_FATIGUE: Readonly<Record<TerrainKind, number>> = {
   plain: 2,
   swamp: 10,
 };
-
-/**
- * 其它 creep 占位成本：矩阵地形成本最低为 tileTimeCost(1, "plain") = 2，
- * 因此两档必须小于 2，才能对所有 body 保证“直穿一个 creep 比绕一格 plain 便宜”。
- * fatigue > 0 说明上一 tick 已移动，下一 tick 会离开/交换，成本 0；
- * fatigue === 0 也可能只是满速 MOVE 后疲劳归零，不能当墙，成本 1。
- */
-export const CREEP_MOVING_TILE_COST = 0;
-export const CREEP_IDLE_TILE_COST = 1;
-
-/** 纯函数：其它 creep 所在格的移动成本；永不返回 255。 */
-export function creepTileCost(fatigue: number): number {
-  return fatigue > 0 ? CREEP_MOVING_TILE_COST : CREEP_IDLE_TILE_COST;
-}
 
 /** body 部件计数：MOVE 数决定每 tick 的疲劳恢复，非 MOVE 数决定每格疲劳。 */
 export interface BodyPartCounts {
@@ -366,7 +353,6 @@ function findBlockingConstructionSiteKeys(room: Room): ReadonlySet<string> {
 
 const movementMatrixCache = new Map<string, { tick: number; matrix: CostMatrix }>();
 const movementPathCache = new Map<string, CachedPath>();
-const movementReservations = new Map<string, PathPoint>();
 let movementCachesTick = -1;
 
 /** 移动缓存只服务当前 tick；跨 tick 全清，避免按 creep/目标/body 无限增长。 */
@@ -375,22 +361,10 @@ function resetMovementCachesIfNewTick(tick: number): void {
   movementCachesTick = tick;
   movementMatrixCache.clear();
   movementPathCache.clear();
-  movementReservations.clear();
   // 跨 tick 复用缓存不能清空，只丢弃超过复用上限的条目。
   for (const [creepId, cached] of reusablePathCache) {
     if (tick - cached.createdTick > PATH_REUSE_MAX_TICKS) reusablePathCache.delete(creepId);
   }
-}
-
-/** tick 开始时登记房内会原地占位的装货格，供本 tick 的移动决策使用。 */
-export function reserveMovementTile(roomName: string, tile: PathPoint): void {
-  resetMovementCachesIfNewTick(Game.time);
-  movementReservations.set(roomName, tile);
-}
-
-function applyMovementReservation(roomName: string, matrix: CostMatrix): void {
-  const tile = movementReservations.get(roomName);
-  if (tile) matrix.set(tile.x, tile.y, 255);
 }
 
 /**
@@ -399,7 +373,7 @@ function applyMovementReservation(roomName: string, matrix: CostMatrix): void {
  *   再乘 2m 缩放；已建成 road 在真实耗时上减 1，仅作同耗时 tie-break；
  * - 所有阻挡结构（含墙，物理上仍不可穿）与 source/controller/mineral 设 255；
  * - 己方障碍型工地设 255，road/container 等可走工地按所在地形计费；
- * - 已登记的占位格设 255；其它 creep 按 fatigue 使用 0/1 的低成本，受阻后用独立矩阵避开占位。
+ * - creep 和装货预留只影响本 tick 的实际走法。
  */
 export function buildMovementMatrix(room: Room, moveParts: number, nonMoveParts = 1): CostMatrix {
   resetMovementCachesIfNewTick(Game.time);
@@ -437,15 +411,6 @@ export function buildMovementMatrix(room: Room, moveParts: number, nonMoveParts 
     const [x, y] = key.split(",").map(Number);
     matrix.set(x, y, 255);
   }
-  applyMovementReservation(room.name, matrix);
-
-  for (const creep of Object.values(Game.creeps)) {
-    if (creep.room.name !== room.name) continue;
-    const cost = creepTileCost(creep.fatigue);
-    // 不覆盖 255：墙和不可站立格永远不是可绕行的。
-    if (matrix.get(creep.pos.x, creep.pos.y) < 255) matrix.set(creep.pos.x, creep.pos.y, cost);
-  }
-
   movementMatrixCache.set(cacheKey, { tick: Game.time, matrix });
   return matrix;
 }
@@ -639,56 +604,77 @@ function tryEscape(creep: Creep, stuck: StuckMemory, goal: RoomPosition, matrix:
   return result;
 }
 
-/**
- * 统一移动入口：PathFinder（共享 body 耗时矩阵 + creep 占位）→ moveByPath。
- * PathFinder 输出已是 8 邻接连续路径，不再每 tick 拉直；保留调用方显式 range。
- */
+function buildTrafficMatrix(creep: Creep, matrix: CostMatrix): CostMatrix {
+  const trafficMatrix = matrix.clone();
+  const reserved = getMovementReservation(creep.room.name);
+  if (reserved) trafficMatrix.set(reserved.x, reserved.y, 255);
+  for (const type of [FIND_CREEPS, FIND_POWER_CREEPS] as const) {
+    for (const other of creep.room.find(type)) {
+      if (other.id !== creep.id) trafficMatrix.set(other.pos.x, other.pos.y, 255);
+    }
+  }
+  return trafficMatrix;
+}
+
+/** 临时绕行只提交一步，下一 tick 继续按道路成本决定走法。 */
+function detourMovement(creep: Creep, goal: RoomPosition, range: number, matrix: CostMatrix, stuck: StuckMemory, style?: PolyStyle): ScreepsReturnCode {
+  const trafficMatrix = buildTrafficMatrix(creep, matrix);
+  const path = findMovementPath(creep, goal, range, trafficMatrix, true);
+  if (path) {
+    const next = path[1];
+    if (style) creep.room.visual.poly([creep.pos, next], style);
+    return creep.move(creep.pos.getDirectionTo(next));
+  }
+  return tryEscape(creep, stuck, goal, trafficMatrix) ?? ERR_NO_PATH;
+}
+
+/** 统一移动入口：复用道路路线，逐 tick 处理下一步的占位。 */
 export function moveCreepTo(creep: Creep, target: RoomObject | RoomPosition, options: MoveOptions = {}): ScreepsReturnCode {
   const range = options.range ?? 0;
   const goal = isRoomPosition(target) ? target : target.pos;
+  if (goal.roomName !== creep.room.name) return creep.moveTo(goal, { ...options, range });
 
   if (creep.pos.getRangeTo(goal) <= range) {
     delete creep.memory.stuck;
     reusablePathCache.delete(creep.id);
     return OK;
   }
+  if (creep.spawning) return ERR_BUSY;
 
   const stuck = updateStuckMemory(creep.memory.stuck, creep.pos, creep.fatigue);
   creep.memory.stuck = stuck;
+  if (creep.fatigue > 0) return ERR_TIRED;
 
   const { moveParts, nonMoveParts } = countBodyParts(creep.body);
-  const sharedMatrix = buildMovementMatrix(creep.room, moveParts, nonMoveParts);
-  const avoidOccupied = stuck.ticks > 0;
-  const matrix = avoidOccupied ? sharedMatrix.clone() : sharedMatrix;
-  if (avoidOccupied) {
-    for (const other of creep.room.find(FIND_CREEPS)) {
-      if (other.id !== creep.id) matrix.set(other.pos.x, other.pos.y, 255);
-    }
-  }
-
+  const matrix = buildMovementMatrix(creep.room, moveParts, nonMoveParts);
   const goalKey = `${creep.room.name}:${goal.x},${goal.y}`;
   let path = findReusableMovementPath(creep, goalKey, range, matrix);
   if (!path) {
-    path = findMovementPath(creep, goal, range, matrix, avoidOccupied);
+    path = findMovementPath(creep, goal, range, matrix, false);
     if (path) reusablePathCache.set(creep.id, { goalKey, range, path, createdTick: Game.time });
   }
 
-  if (path && path.length > 1) {
-    if (options.visualizePathStyle) creep.room.visual.poly(path, options.visualizePathStyle);
-    const result = creep.moveByPath(path);
-    if (result !== ERR_NOT_FOUND) return result;
-    // 引擎拒绝旧路径时下一 tick 重新寻路，先丢掉缓存。
-    reusablePathCache.delete(creep.id);
+  if (!path) {
+    if (stuck.ticks < STUCK_TICKS) return ERR_NO_PATH;
+    return tryEscape(creep, stuck, goal, buildTrafficMatrix(creep, matrix)) ?? ERR_NO_PATH;
   }
 
-  const escape = tryEscape(creep, stuck, goal, matrix);
-  if (escape !== undefined) return escape;
+  const next = path[1];
+  const style = options.visualizePathStyle;
+  const reserved = getMovementReservation(creep.room.name);
+  if (reserved && next.x === reserved.x && next.y === reserved.y) return detourMovement(creep, goal, range, matrix, stuck, style);
 
-  // 引擎自行寻路时也遵守本 tick 的预留，避免沿旧 _move 缓存走进装货位。
-  const moveOptions: MoveToOpts = { range, visualizePathStyle: options.visualizePathStyle };
-  if (movementReservations.has(creep.room.name)) {
-    moveOptions.reusePath = 0;
-    moveOptions.costCallback = applyMovementReservation;
+  const result = creep.moveByPath(path);
+  if (result === ERR_NOT_FOUND) reusablePathCache.delete(creep.id);
+  if (result === OK) {
+    const recover =
+      stuck.ticks >= STUCK_TICKS
+        ? () => {
+            if (shouldDetour(creep, next)) detourMovement(creep, goal, range, matrix, stuck, style);
+          }
+        : undefined;
+    registerMovementStep(creep, next, recover);
+    if (style) creep.room.visual.poly(path, style);
   }
-  return creep.moveTo(goal, moveOptions);
+  return result;
 }
