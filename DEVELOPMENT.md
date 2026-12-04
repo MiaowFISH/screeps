@@ -437,7 +437,8 @@ bun run e2e --dest default       # 结构上支持，本轮不要向 MMO 上传
 - `Memory.creeps` 非空
 - 每个 creep 的 `role` 属于 `Harvester` / `Builder` / `Upgrader` / `Carrier`
 - 如果观察房间内存在 spawn，窗口内 creep 总数不下降
-- 指定 `--room` 时额外断言：`Memory.version=1`、`Memory.stats` 存在且包含该房、该房至少一个 `Harvester` 命名含房名且 `sourceId` 非空、spawn 能量采样非零且归零后能恢复
+- `Memory.version` 等于当前代码的 `CURRENT_MEMORY_VERSION`
+- 指定 `--room` 时额外断言：`Memory.stats` 包含该房、该房至少一个 `Harvester` 命名含房名且 `sourceId` 非空、spawn 能量采样非零且归零后能恢复
 
 输出：stdout 先打印 JSON 报告，再打印人类可读摘要；build 日志走 stderr。失败时退出码为 1，并带上 API 原始错误。脚本不使用 mock，任何上传或 API 异常都会直接判失败。
 

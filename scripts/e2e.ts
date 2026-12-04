@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { gunzipSync } from "node:zlib";
 
+import { CURRENT_MEMORY_VERSION } from "../src/memory.ts";
 import { isRecord } from "./guards.ts";
 import { apiBase, loadDestination, uploadCode, type ScreepsConfig } from "./push.ts";
 
@@ -447,8 +448,8 @@ async function main(): Promise<number> {
     });
     report.checks.push({
       name: "memory-version",
-      ok: memoryVersion === 1,
-      detail: `Memory.version=${String(memoryVersion)}`,
+      ok: memoryVersion === CURRENT_MEMORY_VERSION,
+      detail: `Memory.version=${String(memoryVersion)} (expected ${CURRENT_MEMORY_VERSION})`,
     });
     report.checks.push({
       name: "memory-stats",
