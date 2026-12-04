@@ -1,6 +1,6 @@
 import { blueprintRoadKeys } from "../room/blueprints.js";
 import { pickBuildTargetId } from "../room/build.js";
-import { shouldWaitForEnergy } from "../room/energy.js";
+import { hasRefillSupply, shouldWaitForEnergy } from "../room/energy.js";
 import { repairDamagedStructure } from "../room/maintenance.js";
 import { chooseMiningSource, harvestAtSpot } from "../room/mining.js";
 import { collectBlockingStructureKeys, collectCountedMemories, findBlockingStructures, type RoomState } from "../room/roomState.js";
@@ -126,14 +126,35 @@ export const run = (creep: Creep, state: RoomState): void => {
   }
 
   const harvesterCount = collectCountedMemories(state.creeps, state.spawningMemories).filter((memory) => memory.role === CreepRole.HARVESTER).length;
+  const energy = creep.store[RESOURCE_ENERGY];
+  const freeCapacity = creep.store.getFreeCapacity(RESOURCE_ENERGY);
+
+  // 半载且还有补给：停在原地等容器/投递补满，绝不带着零头去工作或回采集点。
+  if (
+    energy > 0 &&
+    hasRefillSupply({ harvesterCount, energyCapacityAvailable: state.room.energyCapacityAvailable, hasContainer: state.containers.length > 0 })
+  ) {
+    delete creep.memory.miningSpot;
+    creep.say("⏳");
+    return;
+  }
+
+  // 已经没有补给来源：半载就先把手上的能量用掉，空手回退采矿。
+  if (energy > 0) {
+    delete creep.memory.miningSpot;
+    delete creep.memory.energyWaitTicks;
+    creep.memory.building = true;
+    buildRepairOrUpgrade(creep, state);
+    return;
+  }
+
   const waitTicks = creep.memory.energyWaitTicks ?? 0;
   if (
-    creep.store[RESOURCE_ENERGY] === 0 &&
     shouldWaitForEnergy({
       harvesterCount,
       energyCapacityAvailable: state.room.energyCapacityAvailable,
       waitTicks,
-      freeCapacity: creep.store.getFreeCapacity(RESOURCE_ENERGY),
+      freeCapacity,
     })
   ) {
     creep.memory.energyWaitTicks = waitTicks + 1;
@@ -169,11 +190,6 @@ export const run = (creep: Creep, state: RoomState): void => {
   if (!source) return;
   if (source.energy === 0) {
     delete creep.memory.miningSpot;
-    // 空 source 不浪费行程：身上还有能量就直接去建造/升级。
-    if (creep.store[RESOURCE_ENERGY] > 0) {
-      creep.memory.building = true;
-      buildRepairOrUpgrade(creep, state);
-    }
     return;
   }
   harvestAtSpot(creep, source, state);

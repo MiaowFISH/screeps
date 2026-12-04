@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { SPAWN_ENERGY_RESERVE } from "../src/room/energy";
+import type { RoomState } from "../src/room/roomState";
 import {
   SOURCE_WORK_CAP,
   type RoleCounts,
@@ -14,8 +16,6 @@ import {
   runSpawn,
   shouldWaitForBody,
 } from "../src/room/spawn";
-import { SPAWN_ENERGY_RESERVE } from "../src/room/energy";
-import type { RoomState } from "../src/room/roomState";
 import { CreepRole } from "../src/types";
 
 function zeroCounts(): RoleCounts {
@@ -32,13 +32,13 @@ describe("getRoleTargets", () => {
     expect(getRoleTargets(300)).toEqual({ harvester: 2, builder: 1, upgrader: 1 });
   });
 
-  it("uses 3H/1B/1U from 301 to 550 capacity", () => {
-    expect(getRoleTargets(301)).toEqual({ harvester: 3, builder: 1, upgrader: 1 });
-    expect(getRoleTargets(550)).toEqual({ harvester: 3, builder: 1, upgrader: 1 });
+  it("uses 4H/1B/1U from 301 to 550 capacity", () => {
+    expect(getRoleTargets(301)).toEqual({ harvester: 4, builder: 1, upgrader: 1 });
+    expect(getRoleTargets(550)).toEqual({ harvester: 4, builder: 1, upgrader: 1 });
   });
 
-  it("uses 3H/2B/2U above 550 capacity", () => {
-    expect(getRoleTargets(551)).toEqual({ harvester: 3, builder: 2, upgrader: 2 });
+  it("uses 4H/2B/2U above 550 capacity", () => {
+    expect(getRoleTargets(551)).toEqual({ harvester: 4, builder: 2, upgrader: 2 });
   });
 });
 
@@ -285,6 +285,27 @@ describe("pickSource", () => {
       ]),
     ).toBe("lower");
   });
+
+  it("distributes four 3W harvesters two per source", () => {
+    const candidates = [
+      { id: "a", cost: 2, capacity: 8, assigned: 0, assignedWork: 0, incomplete: false },
+      { id: "b", cost: 3, capacity: 8, assigned: 0, assignedWork: 0, incomplete: false },
+    ];
+    const assigned: Record<string, number> = { a: 0, b: 0 };
+    const work: Record<string, number> = { a: 0, b: 0 };
+
+    for (let index = 0; index < 4; index += 1) {
+      const id = pickSource(
+        candidates.map((candidate) => ({ ...candidate, assigned: assigned[candidate.id], assignedWork: work[candidate.id] })),
+        3,
+      );
+      if (!id) throw new Error("expected a source");
+      assigned[id] += 1;
+      work[id] += 3;
+    }
+
+    expect(assigned).toEqual({ a: 2, b: 2 });
+  });
 });
 
 function withGameGlobals<T>(fn: () => T): T {
@@ -320,6 +341,7 @@ describe("runSpawn busy-spawn reserve", () => {
     const memories = [
       { role: CreepRole.HARVESTER, sourceId: "a" },
       { role: CreepRole.HARVESTER, sourceId: "a" },
+      { role: CreepRole.HARVESTER, sourceId: "b" },
       { role: CreepRole.HARVESTER, sourceId: "b" },
       { role: CreepRole.BUILDER },
       { role: CreepRole.UPGRADER },

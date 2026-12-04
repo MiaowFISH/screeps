@@ -105,12 +105,13 @@ function blueprintData(): RoomBlueprint {
   return blueprint;
 }
 
-/** 蓝图内全部 extension + road 的已建成结构；id 前缀用于隔离各测试的签名缓存。 */
+/** 蓝图内全部 extension + road + container 的已建成结构；id 前缀用于隔离各测试的签名缓存。 */
 function blueprintStructures(idPrefix: string, extra: FakeStructure[] = []): FakeStructure[] {
   const blueprint = blueprintData();
   return [
     ...blueprint.extensions.map((point, index) => structure(STRUCTURE_EXTENSION, point.x, point.y, `${idPrefix}-ext-${index}`)),
     ...blueprint.roads.map((point, index) => structure(STRUCTURE_ROAD, point.x, point.y, `${idPrefix}-road-${index}`)),
+    ...(blueprint.containers ?? []).map((point, index) => structure(STRUCTURE_CONTAINER, point.x, point.y, `${idPrefix}-container-${index}`)),
     ...extra,
   ];
 }
@@ -144,6 +145,7 @@ beforeEach(() => {
     FIND_MINERALS: 6,
     STRUCTURE_STORAGE: "storage",
     STRUCTURE_ROAD: "road",
+    STRUCTURE_CONTAINER: "container",
     TERRAIN_MASK_WALL: 1,
     TERRAIN_MASK_SWAMP: 2,
     OK: 0,
@@ -330,10 +332,11 @@ describe("planConstruction 蓝图 road 掉落后补建", () => {
     if (!blueprint) throw new Error("missing E28S57 blueprint");
     const extensions = blueprint.extensions.map((point, index) => structure(STRUCTURE_EXTENSION, point.x, point.y, `decay-ext-${index}`));
     const roads = blueprint.roads.map((point, index) => structure(STRUCTURE_ROAD, point.x, point.y, `decay-road-${index}`));
-    const room = makeRoom("E28S57", [...extensions, ...roads]);
+    const containers = (blueprint.containers ?? []).map((point, index) => structure(STRUCTURE_CONTAINER, point.x, point.y, `decay-container-${index}`));
+    const room = makeRoom("E28S57", [...extensions, ...roads, ...containers]);
     // RCL2 无 tower/storage 目标，把断言限定在蓝图行为本身。
     room.controller.level = 2;
-    const intact = makeState(room, [...extensions, ...roads]);
+    const intact = makeState(room, [...extensions, ...roads, ...containers]);
     intact.roads = roads as unknown as StructureRoad[];
 
     planConstruction(intact);
@@ -342,7 +345,7 @@ describe("planConstruction 蓝图 road 掉落后补建", () => {
     const lost = blueprint.roads[0];
     if (!lost) throw new Error("missing blueprint road");
     const remainingRoads = roads.filter((road) => road.pos.x !== lost.x || road.pos.y !== lost.y);
-    const decayed = makeState(room, [...extensions, ...remainingRoads]);
+    const decayed = makeState(room, [...extensions, ...remainingRoads, ...containers]);
     decayed.roads = remainingRoads as unknown as StructureRoad[];
 
     planConstruction(decayed);
@@ -359,6 +362,7 @@ describe("planConstruction 蓝图模式输入未变时跳过重复扫描", () =>
     const structures = [
       ...blueprint.extensions.map((point, index) => structure(STRUCTURE_EXTENSION, point.x, point.y, `bp-ext-${index}`)),
       ...blueprint.roads.map((point, index) => structure(STRUCTURE_ROAD, point.x, point.y, `bp-road-${index}`)),
+      ...(blueprint.containers ?? []).map((point, index) => structure(STRUCTURE_CONTAINER, point.x, point.y, `bp-container-${index}`)),
     ];
     const sites: FakeSite[] = [];
     const room = makeRoom("E28S57", structures);

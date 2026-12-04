@@ -109,8 +109,7 @@ export function pickBuildTargetId(sites: readonly BuildTargetSite[], options: Bu
         (rank < bestRank ||
           (rank === bestRank &&
             (sourceRange < bestSourceRange ||
-              (sourceRange === bestSourceRange &&
-                (spawnRange < bestSpawnRange || (spawnRange === bestSpawnRange && site.id < best.id)))))));
+              (sourceRange === bestSourceRange && (spawnRange < bestSpawnRange || (spawnRange === bestSpawnRange && site.id < best.id)))))));
 
     if (better) {
       best = site;
@@ -450,7 +449,7 @@ export type BuildTarget = TargetType;
 /** 建造优先级：extension > tower > storage（road 只由人工布局，不自动创建）。 */
 export const BUILD_PRIORITY: readonly BuildTarget[] = ["extension", "tower", "storage"];
 
-/** 蓝图负责的结构类型：extension 与 road 完全按蓝图补建/清理，通用规划器不再插手。 */
+/** 蓝图负责的结构类型：extension/road/container 完全按蓝图补建，通用规划器不再插手。 */
 const BLUEPRINT_OWNED_TARGETS: Record<TargetType, boolean> = { extension: true, tower: false, storage: false };
 
 /**
@@ -695,12 +694,13 @@ function collectAccessBlocked(state: RoomState): Set<string> {
 }
 
 /**
- * 蓝图分支的跳过签名：结构数、己方工地数、RCL 任一变化才重新扫描/排序蓝图。
+ * 蓝图分支的跳过签名：结构数、己方工地数、road/container 数、蓝图容器数、RCL 任一变化才重新扫描/排序蓝图。
+ * 蓝图容器数也纳入签名，代码热更新撤掉/增加容器时不会沿用旧缓存。
  * 每 tick 最多一个动作；数量不变且上一轮没有动作时，重算必然还是 “none”。
  */
-function blueprintPlanSignature(state: RoomState, blueprint: RoomBlueprint, mySiteCount: number, roadCount: number): string {
+function blueprintPlanSignature(state: RoomState, blueprint: RoomBlueprint, mySiteCount: number, roadCount: number, containerCount: number): string {
   const rcl = state.room.controller?.level ?? 0;
-  return `blueprint:${blueprint.rcl}:${rcl}:${state.structures.length}:${mySiteCount}:${roadCount}`;
+  return `blueprint:${blueprint.rcl}:${rcl}:${state.structures.length}:${mySiteCount}:${roadCount}:${containerCount}:${blueprint.containers?.length ?? 0}:${blueprint.removedContainers?.length ?? 0}`;
 }
 
 /**
@@ -718,15 +718,13 @@ function planBlueprintConstruction(state: RoomState, blueprint: RoomBlueprint): 
   for (const site of state.constructionSites) {
     if (site.my) mySiteCount += 1;
   }
-  // road 是中立结构，不在 FIND_MY_STRUCTURES 里；签名必须包含 road 数量，否则 road 掉落后仍会命中缓存。
+  // road/container 是中立结构，不在 FIND_MY_STRUCTURES 里；签名必须包含它们，否则掉落后仍会命中缓存。
   // 无 roads 快照时用 -1 占位，避免签名检查前额外 find 一次。
-  const signature = blueprintPlanSignature(state, blueprint, mySiteCount, state.roads?.length ?? -1);
+  const signature = blueprintPlanSignature(state, blueprint, mySiteCount, state.roads?.length ?? -1, state.containers.length);
   if (planSignatures.get(cacheKey) === signature) return false;
 
   const terrain = collectTerrainSnapshot(state.room);
-  const roads =
-    state.roads ??
-    (state.room.find(FIND_STRUCTURES, { filter: (structure) => structure.structureType === STRUCTURE_ROAD }) as StructureRoad[]);
+  const roads = state.roads ?? (state.room.find(FIND_STRUCTURES, { filter: (structure) => structure.structureType === STRUCTURE_ROAD }) as StructureRoad[]);
   const built = collectOccupied(state, roads);
   const sites: BlueprintSite[] = state.constructionSites.map((site) => ({
     id: site.id,
@@ -766,7 +764,7 @@ function planBlueprintConstruction(state: RoomState, blueprint: RoomBlueprint): 
 /**
  * 通用目标规划：按 types 指定类型补建工地（每 tick 最多一个），并清理这些类型的旧工地。
  * 普通房间传 TARGET_ORDER（extension/tower/storage）；蓝图房间只传 BLUEPRINT_MAINTENANCE_TARGETS，
- * 蓝图内的 extension/road 仍完全由蓝图分支负责，不会被这里重复规划或清理。
+ * 蓝图内的 extension/road/container 仍完全由蓝图分支负责，不会被这里重复规划或清理。
  */
 function planStructureTargets(
   state: RoomState,
@@ -894,7 +892,7 @@ function planStructureTargets(
  * 每房每 tick 最多创建一个工地，优先级 extension → tower → storage。
  * 主干是 spawn 周边 45° 菱形网格 + spawn/source/controller 两两走廊，用于决定建筑邻接位置；
  * 程序化布局不自动创建 road；固定蓝图或玩家手动放置除外。不规划 wall/rampart。
- * 蓝图房间在蓝图无待办后只补建蓝图不负责的 tower/storage，extension/road 始终以蓝图为准。
+ * 蓝图房间在蓝图无待办后只补建蓝图不负责的 tower/storage，extension/road/container 始终以蓝图为准。
  */
 export function planConstruction(state: RoomState): void {
   const targets = getStructureTargets(state.room.controller?.level ?? 0);

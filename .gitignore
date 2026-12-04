@@ -384,3 +384,4 @@ tsconfig.temp.json
 
 # Local audit scratch output
 scratch/
+.tmp/

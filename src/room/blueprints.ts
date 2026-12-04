@@ -2,8 +2,7 @@ import type { Coord } from "./build.js";
 
 /**
  * 固定房间蓝图：由玩家用 room planner 导出，代码只负责按顺序补齐工地。
- * 只包含需要本模块创建的 extension/road；constructedWall 与 spawn 是已有对象，不在此处理。
- * containers 暂留空数组，后续由玩家补位；不要为了未来提前生成 container。
+ * 只包含需要本模块创建的 extension/road/container；constructedWall 与 spawn 是已有对象，不在此处理。
  */
 export interface RoomBlueprint {
   rcl: number;
@@ -13,7 +12,10 @@ export interface RoomBlueprint {
   sources: Coord[];
   extensions: Coord[];
   roads: Coord[];
+  /** 当前要建的 container；E28S57 只保留 (31,32)。 */
   containers?: Coord[];
+  /** 已从蓝图撤掉、但仍需清理旧工地的 container 格；不参与建造。 */
+  removedContainers?: Coord[];
 }
 
 export const ROOM_BLUEPRINTS: Record<string, RoomBlueprint> = {
@@ -33,12 +35,20 @@ export const ROOM_BLUEPRINTS: Record<string, RoomBlueprint> = {
       { x: 28, y: 33 },
     ],
     roads: [
-      { x: 35, y: 39 },
+      { x: 30, y: 39 },
       { x: 35, y: 38 },
+      { x: 30, y: 38 },
+      { x: 30, y: 37 },
       { x: 35, y: 37 },
+      { x: 30, y: 36 },
       { x: 34, y: 36 },
+      { x: 30, y: 35 },
+      { x: 35, y: 39 },
+      { x: 30, y: 40 },
       { x: 33, y: 35 },
       { x: 32, y: 34 },
+      { x: 31, y: 34 },
+      { x: 30, y: 34 },
       { x: 25, y: 11 },
       { x: 26, y: 12 },
       { x: 26, y: 13 },
@@ -53,25 +63,29 @@ export const ROOM_BLUEPRINTS: Record<string, RoomBlueprint> = {
       { x: 26, y: 22 },
       { x: 26, y: 23 },
       { x: 26, y: 24 },
-      { x: 26, y: 25 },
-      { x: 26, y: 26 },
-      { x: 26, y: 27 },
-      { x: 26, y: 28 },
-      { x: 30, y: 40 },
-      { x: 30, y: 39 },
-      { x: 30, y: 38 },
-      { x: 30, y: 37 },
-      { x: 30, y: 34 },
-      { x: 30, y: 35 },
-      { x: 30, y: 36 },
-      { x: 26, y: 29 },
-      { x: 27, y: 31 },
-      { x: 28, y: 32 },
       { x: 29, y: 33 },
-      { x: 31, y: 34 },
+      { x: 28, y: 32 },
+      { x: 27, y: 31 },
       { x: 26, y: 30 },
+      { x: 26, y: 29 },
+      { x: 26, y: 28 },
+      { x: 26, y: 27 },
+      { x: 26, y: 26 },
+      { x: 26, y: 25 },
+      { x: 31, y: 33 },
+      { x: 30, y: 32 },
+      { x: 29, y: 31 },
+      { x: 28, y: 30 },
+      { x: 27, y: 29 },
     ],
-    containers: [],
+    // container 每个 5000 能量；只保留已经快建好的 (31,32)，其余四个撤掉并清理旧工地。
+    containers: [{ x: 31, y: 32 }],
+    removedContainers: [
+      { x: 28, y: 29 },
+      { x: 29, y: 30 },
+      { x: 30, y: 31 },
+      { x: 27, y: 28 },
+    ],
   },
 };
 
@@ -89,7 +103,7 @@ export interface BlueprintSite {
 }
 
 export type BlueprintAction =
-  | { kind: "build"; structureType: "extension" | "road"; x: number; y: number }
+  | { kind: "build"; structureType: "extension" | "road" | "container"; x: number; y: number }
   | { kind: "remove"; siteId: string; x: number; y: number; structureType: string }
   | { kind: "none" };
 
@@ -97,7 +111,7 @@ export type BlueprintAction =
 export const CONSTRUCTION_SITE_LIMIT = 100;
 
 /**
- * 先建 2 个 extension 提高能量上限，再全力修路，最后补满剩余 extension。
+ * 先建 2 个 extension 提高能量上限，再全力修路，最后补满剩余 extension 与 container。
  * 前 2 个按 extensions 数组原顺序取。
  */
 export const EARLY_EXTENSION_COUNT = 2;
@@ -131,8 +145,10 @@ function nearestSourceDistance(point: Coord, sources: readonly Coord[]): number 
 }
 
 interface BlueprintPlan {
-  /** 蓝图规划的全部格（extension + road），用于识别蓝图外工地。 */
+  /** 蓝图当前要建的格（extension + road + container），用于识别蓝图外工地。 */
   plannedKeys: ReadonlySet<string>;
+  /** 已撤掉 container 的格：只清理这些格上的旧工地，不参与建造。 */
+  removedContainerKeys: ReadonlySet<string>;
   /** road 的建造顺序：source 距离 → spawn 距离 → 蓝图内原顺序；建造期间不变。 */
   orderedRoads: readonly Coord[];
 }
@@ -147,6 +163,10 @@ function blueprintPlan(blueprint: RoomBlueprint): BlueprintPlan {
   const plannedKeys = new Set<string>();
   for (const point of blueprint.extensions) plannedKeys.add(blueprintKey(point));
   for (const point of blueprint.roads) plannedKeys.add(blueprintKey(point));
+  for (const point of blueprint.containers ?? []) plannedKeys.add(blueprintKey(point));
+
+  const removedContainerKeys = new Set<string>();
+  for (const point of blueprint.removedContainers ?? []) removedContainerKeys.add(blueprintKey(point));
 
   const orderedRoads = blueprint.roads
     .map((point, index) => ({
@@ -164,15 +184,16 @@ function blueprintPlan(blueprint: RoomBlueprint): BlueprintPlan {
     })
     .map(({ point }) => point);
 
-  const plan: BlueprintPlan = { plannedKeys, orderedRoads };
+  const plan: BlueprintPlan = { plannedKeys, removedContainerKeys, orderedRoads };
   blueprintPlanCache.set(blueprint, plan);
   return plan;
 }
 
 /**
  * 纯函数：决定蓝图模式下的下一个动作（每 tick 只执行一个）。
- * 先清理不在蓝图内的旧 extension/road 工地，再按前 2 个 extension → 全部 road → 剩余 extension 补建；
+ * 先清理不在蓝图内的旧 extension/road 工地与已撤掉的 container 工地，再按前 2 个 extension → 全部 road → 剩余 extension → container 补建；
  * 已建成/已有工地/墙格/占用格跳过，达到引擎工地上限后只允许清理。
+ * container 只补建 `containers` 内的格子；`removedContainers` 只清旧工地；蓝图外的 container 工地保留（source container 可能由其它逻辑维护）。
  */
 export function nextBlueprintAction(
   blueprint: RoomBlueprint,
@@ -181,11 +202,15 @@ export function nextBlueprintAction(
   terrain: BlueprintTerrain,
   siteCount: number,
 ): BlueprintAction {
-  const { plannedKeys, orderedRoads } = blueprintPlan(blueprint);
+  const { plannedKeys, removedContainerKeys, orderedRoads } = blueprintPlan(blueprint);
 
   for (const site of sites) {
-    if (site.structureType !== "extension" && site.structureType !== "road") continue;
     const key = `${site.x},${site.y}`;
+    if (site.structureType === "container") {
+      if (removedContainerKeys.has(key)) return { kind: "remove", siteId: site.id, x: site.x, y: site.y, structureType: site.structureType };
+      continue;
+    }
+    if (site.structureType !== "extension" && site.structureType !== "road") continue;
     if (!plannedKeys.has(key)) return { kind: "remove", siteId: site.id, x: site.x, y: site.y, structureType: site.structureType };
   }
 
@@ -215,6 +240,14 @@ export function nextBlueprintAction(
     if (built.has(key) || siteKeys.has(key)) continue;
     if (terrain.wall.has(key) || !terrain.plain.has(key)) continue;
     return { kind: "build", structureType: "extension", x: point.x, y: point.y };
+  }
+
+  for (const point of blueprint.containers ?? []) {
+    const key = blueprintKey(point);
+    if (built.has(key) || siteKeys.has(key)) continue;
+    if (terrain.wall.has(key)) continue;
+    if (!terrain.plain.has(key) && !terrain.swamp.has(key)) continue;
+    return { kind: "build", structureType: "container", x: point.x, y: point.y };
   }
 
   return { kind: "none" };

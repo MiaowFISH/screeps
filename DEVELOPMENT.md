@@ -522,14 +522,17 @@ A  yakumo.yml
 
 ### 取能
 
-- `SPAWN_ENERGY_RESERVE = 300`、`MIN_WITHDRAW_ENERGY = 50`。
-- builder/upgrader 只从 extension 取能：目标需至少 50，且 `energy >= min(withdrawAmount, 50)`；房间能量只有超过 300 的部分可支取。
+- `SPAWN_ENERGY_RESERVE = 300`；不设最小支取量，extension 的零头也取。
+- builder/upgrader 的装填阶段必须装满才离开：没有可支取能量时原地等待（`⏳`），不会带着零头去工作或升级；builder 只有在房间完全没有 harvester 补给来源时才使用半载。
+- 容器建成后，builder/upgrader 只从 container/storage 取能，ext/spawn 留给产兵；还没有容器时才从 extension 取房间能量高于 300 的盈余。
 - tower 永不取能；spawn 默认不取，`allowSpawn` 且空闲、支取后仍保留 300 时才允许。
+- 投递顺序：spawn/extension → 低能量 tower → container（优先已有能量最多，fill 相同按离 spawn 距离、再按固定坐标顺序）→ storage → 高 tower 余量；spawn/ext 没满时不会投 container/storage，即使 ext 被折返过滤拒绝也先就地升级/建造，只有 spawn/ext 全满才使用这些缓冲。
 
 ### 角色
 
 - builder/upgrader/harvester 满仓（或 withdraw）才进入工作态；进入后用到 0；空 source 且有能量时直接工作。
 - 统一判定在 `src/role/energy.ts`：`isWorking(wasWorking, energy, freeCapacity) = energy > 0 && (wasWorking || freeCapacity === 0)`。
+- 采集位交换：`harvestAtSpot` 在 source 旁发现相邻的满仓 harvester 且自己比它更靠近 spawn 时，朝它的矿位走一格完成同 tick 交换；只交换 range 1 且目标仍是 source 矿位的格，移动失败则照常采集。
 - 所有对 source/controller/结构/工地的 `moveTo` 显式带 `range: 1`。
 
 ### 寻路

@@ -6,18 +6,19 @@ import { collectBlockingStructureKeys, collectCountedMemories, findBlockingStruc
 
 /**
  * 人口目标按 energyCapacityAvailable 分档：
- * <=300（RCL1）：2H/1B/1U；301-550（RCL2）：3H/1B/1U；>550（RCL3+）：3H/2B/2U。
+ * <=300（RCL1）：2H/1B/1U；301-550（RCL2）：4H/1B/1U；>550（RCL3+）：4H/2B/2U。
+ * 两个 source 各 2 个 harvester，避免一个 source 排队、另一个空闲。
  */
 const SpawnConfig = {
   EARLY_HARVESTERS: 2,
   EARLY_BUILDERS: 1,
   EARLY_UPGRADERS: 1,
 
-  MID_HARVESTERS: 3,
+  MID_HARVESTERS: 4,
   MID_BUILDERS: 1,
   MID_UPGRADERS: 1,
 
-  MAX_HARVESTERS: 3,
+  MAX_HARVESTERS: 4,
   MAX_BUILDERS: 2,
   MAX_UPGRADERS: 2,
 

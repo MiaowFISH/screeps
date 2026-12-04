@@ -24,6 +24,22 @@ export interface MiningSpot {
   y: number;
 }
 
+/** 矿位选择选项。 */
+export interface MiningSpotOptions {
+  /** 首个 harvester 留出入口位：优先跳过离 base 最近的 spot，只有它是唯一空位时才使用。 */
+  reserveEntry?: MiningPosition;
+}
+
+/** 采集位交换所需的最小 creep 契约：位置、疲劳、满载状态与投递态。 */
+export interface MiningSwapCreep {
+  name: string;
+  pos: MiningPosition;
+  fatigue: number;
+  spawning?: boolean;
+  memory: Pick<CreepMemory, "role">;
+  store: { getFreeCapacity(resource: ResourceConstant): number };
+}
+
 /** crowd 统计所需的最小 creep 契约：位置加上 Memory 里的角色归属。 */
 export interface CrowdCreep {
   name: string;
@@ -63,21 +79,39 @@ export function miningSpots(source: MiningSource, terrain: MiningTerrain, blocke
   return spots.map(({ x, y }) => ({ x, y }));
 }
 
+function nearestMiningSpot(spots: readonly MiningSpot[], from: MiningPosition): MiningSpot | undefined {
+  let best: MiningSpot | undefined;
+  let bestDistance = Infinity;
+  for (const spot of spots) {
+    const distance = rangeBetween(from, spot);
+    if (distance < bestDistance) {
+      best = spot;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
 /**
  * 从可用矿位中选离 creep 最近的一个；距离相同按 y、x。
  * spots 由 miningSpots 按地形排序，因此同距离且同 y/x 时保持地形优先级。
+ * reserveEntry 用于首个 harvester：先跳过离 base 最近的入口位，把最近的位置留给后来者。
  */
 export function pickMiningSpot(
   creepPos: MiningPosition,
   spots: readonly MiningSpot[],
   occupiedKeys: ReadonlySet<string>,
   claimedKeys: ReadonlySet<string>,
+  options: MiningSpotOptions = {},
 ): MiningSpot | undefined {
+  const entry = options.reserveEntry ? nearestMiningSpot(spots, options.reserveEntry) : undefined;
+  const entryKey = entry ? miningKey(entry) : undefined;
+
   let best: MiningSpot | undefined;
   let bestDistance = Infinity;
-
   for (const spot of spots) {
     const key = miningKey(spot);
+    if (key === entryKey) continue;
     if (occupiedKeys.has(key) || claimedKeys.has(key)) continue;
     const distance = rangeBetween(creepPos, spot);
     // spots 已按地形成本、y、x 排序；等距时保留该顺序，避免沼泽抢在 plain/road 前。
@@ -87,7 +121,39 @@ export function pickMiningSpot(
     }
   }
 
-  return best;
+  if (best || !entry) return best;
+  const key = miningKey(entry);
+  return occupiedKeys.has(key) || claimedKeys.has(key) ? undefined : entry;
+}
+
+/**
+ * 纯函数：若相邻的另一个 creep 已满仓且进入投递态，返回它的矿位。
+ * 双方同 tick 朝对方移动即可交换；目标必须仍是 source 矿位且未被第三方认领。
+ * 让位者不能比满仓者离 `base`（基地方向）更远，避免交换后继续追着满仓者走；等距也允许交换。
+ */
+export function pickMiningSwapSpot(
+  creep: MiningSwapCreep,
+  spots: readonly MiningSpot[],
+  creeps: readonly MiningSwapCreep[],
+  claimedKeys: ReadonlySet<string>,
+  base: MiningPosition | undefined,
+): MiningSpot | undefined {
+  if (!base || creep.fatigue > 0 || creep.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) return undefined;
+  const spotKeys = new Set(spots.map((spot) => miningKey(spot)));
+
+  for (const other of creeps) {
+    if (other.name === creep.name || other.spawning) continue;
+    if (other.fatigue > 0) continue;
+    if (other.store.getFreeCapacity(RESOURCE_ENERGY) > 0) continue;
+    if (other.memory.role !== CreepRole.HARVESTER) continue;
+    if (rangeBetween(creep.pos, other.pos) !== 1) continue;
+    if (rangeBetween(creep.pos, base) > rangeBetween(other.pos, base)) continue;
+    const key = miningKey(other.pos);
+    if (!spotKeys.has(key) || claimedKeys.has(key)) continue;
+    return { x: other.pos.x, y: other.pos.y };
+  }
+
+  return undefined;
 }
 
 function isMiningSpotClaim(memory: CreepMemory, sourceId: string): boolean {
@@ -111,11 +177,158 @@ function collectMiningBlockedKeys(state: RoomState): Set<string> {
   return blocked;
 }
 
+const DIRECTION_BY_OFFSET: Readonly<Record<string, DirectionConstant>> = {
+  "0,-1": 1 as DirectionConstant,
+  "1,-1": 2 as DirectionConstant,
+  "1,0": 3 as DirectionConstant,
+  "1,1": 4 as DirectionConstant,
+  "0,1": 5 as DirectionConstant,
+  "-1,1": 6 as DirectionConstant,
+  "-1,0": 7 as DirectionConstant,
+  "-1,-1": 8 as DirectionConstant,
+};
+
+function directionBetween(from: MiningPosition, to: MiningPosition): DirectionConstant | undefined {
+  return DIRECTION_BY_OFFSET[`${Math.sign(to.x - from.x)},${Math.sign(to.y - from.y)}`];
+}
+
+function collectMiningOccupancy(state: RoomState, sourceId: string, excludedNames: ReadonlySet<string>): { occupied: Set<string>; claimed: Set<string> } {
+  const occupied = new Set<string>();
+  const claimed = new Set<string>();
+  for (const other of state.creeps) {
+    if (excludedNames.has(other.name)) continue;
+    occupied.add(miningKey(other.pos));
+    const spot = other.memory.miningSpot;
+    if (spot && isMiningSpotClaim(other.memory, sourceId)) {
+      claimed.add(miningKey(spot));
+    }
+  }
+  for (const hostile of state.hostiles) {
+    occupied.add(miningKey(hostile.pos));
+  }
+  return { occupied, claimed };
+}
+
+/** 找到挡在满仓投递 creep 身后的相邻矿位；没有候选时不做矿位枚举。 */
+function findMiningSwapSpot(creep: Creep, source: Source, state: RoomState): MiningSpot | undefined {
+  if (creep.fatigue > 0 || creep.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) return undefined;
+  const base = state.spawns[0]?.pos;
+  if (!base) return undefined;
+  const candidates = state.creeps.filter(
+    (other) =>
+      other.name !== creep.name &&
+      !other.spawning &&
+      other.fatigue === 0 &&
+      other.store.getFreeCapacity(RESOURCE_ENERGY) <= 0 &&
+      other.memory.role === CreepRole.HARVESTER &&
+      rangeBetween(creep.pos, other.pos) === 1,
+  );
+  if (candidates.length === 0) return undefined;
+
+  const spots = miningSpots(source, state.room.getTerrain(), collectMiningBlockedKeys(state));
+  const excludedNames = new Set([creep.name, ...candidates.map((candidate) => candidate.name)]);
+  const { claimed } = collectMiningOccupancy(state, source.id, excludedNames);
+  return pickMiningSwapSpot(creep, spots, candidates, claimed, base);
+}
+
+/** 找到已经走到入口位旁边、被入口位挡住且认领了矿位的同 source harvester。 */
+function findIncomingMiner(creep: Creep, source: Source, state: RoomState): Creep | undefined {
+  return state.creeps.find(
+    (other) =>
+      other.name !== creep.name &&
+      !other.spawning &&
+      other.memory.role === CreepRole.HARVESTER &&
+      (other.memory.sourceId === source.id || other.memory.miningSpot?.sourceId === source.id) &&
+      rangeBetween(other.pos, source.pos) > 1 &&
+      rangeBetween(other.pos, creep.pos) === 1 &&
+      other.memory.miningSpot?.sourceId === source.id &&
+      isMiningSpotClaim(other.memory, source.id),
+  );
+}
+
+/**
+ * 已经站在入口位的 harvester 给后来者让位：后来者走到入口旁边、认领了另一个矿位时，
+ * 入口位上的 creep 直接换到后来者认领的外层位，把最近的位置让出来。
+ */
+function relocateEntrySpot(creep: Creep, source: Source, state: RoomState, spots: readonly MiningSpot[], base: MiningPosition, incoming: Creep): boolean {
+  if (creep.fatigue > 0 || creep.store.getFreeCapacity(RESOURCE_ENERGY) <= 0) return false;
+  const entry = nearestMiningSpot(spots, base);
+  if (!entry || miningKey(creep.pos) !== miningKey(entry)) return false;
+
+  const entryKey = miningKey(entry);
+  const claim = incoming.memory.miningSpot;
+  let target: MiningSpot | undefined;
+  if (claim && claim.sourceId === source.id && miningKey(claim) !== entryKey) {
+    const key = miningKey(claim);
+    const occupied =
+      state.creeps.some((candidate) => candidate.name !== creep.name && miningKey(candidate.pos) === key) ||
+      state.hostiles.some((hostile) => miningKey(hostile.pos) === key);
+    const claimedByThird = state.creeps.some((candidate) => {
+      if (candidate.name === creep.name || candidate.name === incoming.name) return false;
+      const otherClaim = candidate.memory.miningSpot;
+      return otherClaim !== undefined && otherClaim.sourceId === source.id && miningKey(otherClaim) === key;
+    });
+    if (!occupied && !claimedByThird && spots.some((spot) => miningKey(spot) === key)) target = { x: claim.x, y: claim.y };
+  }
+  if (!target) {
+    let bestDistance = Infinity;
+    for (const spot of spots) {
+      const key = miningKey(spot);
+      if (key === entryKey) continue;
+      if (state.creeps.some((candidate) => candidate.name !== creep.name && miningKey(candidate.pos) === key)) continue;
+      if (state.hostiles.some((hostile) => miningKey(hostile.pos) === key)) continue;
+      const claimedByThird = state.creeps.some((candidate) => {
+        if (candidate.name === creep.name || candidate.name === incoming.name) return false;
+        const otherClaim = candidate.memory.miningSpot;
+        return otherClaim !== undefined && otherClaim.sourceId === source.id && miningKey(otherClaim) === key;
+      });
+      if (claimedByThird) continue;
+      const distance = rangeBetween(base, spot);
+      if (distance < bestDistance) {
+        target = spot;
+        bestDistance = distance;
+      }
+    }
+  }
+  if (!target) return false;
+
+  creep.memory.miningSpot = { x: target.x, y: target.y, sourceId: source.id };
+  delete creep.memory.stuck;
+  const direction = directionBetween(creep.pos, target);
+  if (direction !== undefined && creep.move(direction) === OK) return true;
+  moveCreepTo(creep, new RoomPosition(target.x, target.y, creep.room.name), {
+    range: 0,
+    visualizePathStyle: { stroke: "#ffaa00" },
+  });
+  return true;
+}
+
 /**
  * 统一采集入口：已在 source 旁就直接采，否则认领一个空闲矿位并走过去。
- * 没有空闲矿位时原地等待，不往其他 creep 身上挤。
+ * 站在矿位上的 creep 若被满仓投递者挡住，会先朝对方矿位走一格完成同 tick 交换；
+ * 没有可交换对象或移动失败时照常采集。没有空闲矿位时原地等待，不往其他 creep 身上挤。
  */
 export function harvestAtSpot(creep: Creep, source: Source, state: RoomState): void {
+  // 先尝试交换：让位者可能还差一格才到 source，但已经被满仓 harvester 挡在矿位外。
+  const swap = findMiningSwapSpot(creep, source, state);
+  if (swap) {
+    const direction = directionBetween(creep.pos, swap);
+    if (direction !== undefined && creep.move(direction) === OK) {
+      creep.memory.miningSpot = { x: swap.x, y: swap.y, sourceId: source.id };
+      delete creep.memory.stuck;
+      return;
+    }
+  }
+
+  const base = state.spawns[0]?.pos;
+  if (base && rangeBetween(creep.pos, source.pos) === 1 && creep.store.getFreeCapacity(RESOURCE_ENERGY) > 0) {
+    const incoming = findIncomingMiner(creep, source, state);
+    if (incoming) {
+      const spots = miningSpots(source, state.room.getTerrain(), collectMiningBlockedKeys(state));
+      if (relocateEntrySpot(creep, source, state, spots, base, incoming)) return;
+    }
+  }
+
   if (rangeBetween(creep.pos, source.pos) === 1) {
     creep.memory.miningSpot = { x: creep.pos.x, y: creep.pos.y, sourceId: source.id };
     creep.harvest(source);
@@ -123,19 +336,7 @@ export function harvestAtSpot(creep: Creep, source: Source, state: RoomState): v
   }
 
   const spots = miningSpots(source, state.room.getTerrain(), collectMiningBlockedKeys(state));
-  const occupied = new Set<string>();
-  const claimed = new Set<string>();
-  for (const other of state.creeps) {
-    if (other.name === creep.name) continue;
-    occupied.add(miningKey(other.pos));
-    const spot = other.memory.miningSpot;
-    if (spot && isMiningSpotClaim(other.memory, source.id)) {
-      claimed.add(miningKey(spot));
-    }
-  }
-  for (const hostile of state.hostiles) {
-    occupied.add(miningKey(hostile.pos));
-  }
+  const { occupied, claimed } = collectMiningOccupancy(state, source.id, new Set([creep.name]));
 
   const remembered = creep.memory.miningSpot;
   let spot: MiningSpot | undefined;
@@ -145,7 +346,20 @@ export function harvestAtSpot(creep: Creep, source: Source, state: RoomState): v
       spot = { x: remembered.x, y: remembered.y };
     }
   }
-  if (!spot) spot = pickMiningSpot(creep.pos, spots, occupied, claimed);
+  if (!spot) {
+    const hasOtherSourceHarvester =
+      state.creeps.some(
+        (other) =>
+          other.name !== creep.name &&
+          !other.spawning &&
+          other.memory.role === CreepRole.HARVESTER &&
+          (other.memory.sourceId === source.id || other.memory.miningSpot?.sourceId === source.id),
+      ) ||
+      (state.spawningMemories?.some((memory) => memory.role === CreepRole.HARVESTER && memory.sourceId === source.id) ?? false);
+    spot = pickMiningSpot(creep.pos, spots, occupied, claimed, {
+      reserveEntry: base && !hasOtherSourceHarvester ? base : undefined,
+    });
+  }
 
   if (!spot) {
     delete creep.memory.miningSpot;

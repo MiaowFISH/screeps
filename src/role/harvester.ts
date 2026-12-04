@@ -3,7 +3,7 @@ import { harvestAtSpot, miningSpots } from "../room/mining.js";
 import { collectBlockingStructureKeys, collectCountedMemories, findBlockingStructures, type RoomState } from "../room/roomState.js";
 import { countSourceWork } from "../room/spawn.js";
 import { collectBlockingConstructionSiteKeys, findStaticBlockerKeys, moveCreepTo } from "../utils/path.js";
-import { deliverEnergy, isWorking, pickupLooseEnergy } from "./energy.js";
+import { deliverEnergy, isWorking, pickupLooseEnergy, type EnergyDeliveryTarget } from "./energy.js";
 
 /** 纯函数用的 source 快照：负载按 WORK 部件算，不按人头。 */
 export interface HarvesterSourceChoice {
@@ -78,6 +78,45 @@ function findBestSource(creep: Creep, state: RoomState, options: HarvesterSource
   return id ? (sources.find((source) => source.id === id) ?? null) : null;
 }
 
+/** 投递与 fallback 的完整行程；两者都以回矿点为终点，只比较前半段。 */
+export interface DeliveryDetour {
+  /** 当前位置 → 投递目标。 */
+  toTarget: number;
+  /** 投递目标 → 投递后的回矿点。 */
+  targetToSource: number;
+  /** 当前位置 → fallback（工地或控制器）。 */
+  toFallback: number;
+  /** fallback → 回矿点。 */
+  fallbackToSource: number;
+}
+
+/**
+ * 纯函数：投递的总行程不高于 fallback 时才值得折返。
+ * 满载 harvester 在远处控制器旁时，扩展被同伴抽空不能把它拉回基地；
+ * 目标与 fallback 等距时仍选投递，产兵缓冲优先于升级。
+ */
+export function preferEnergyDelivery(detour: DeliveryDetour): boolean {
+  return detour.toTarget + detour.targetToSource <= detour.toFallback + detour.fallbackToSource;
+}
+
+/** 投递后的回矿点：优先已绑定 source，未绑定时取最近的 source。 */
+function findReturnSource(creep: Creep, state: RoomState): Source | undefined {
+  if (creep.memory.sourceId) {
+    const bound = state.sources.find((source) => source.id === creep.memory.sourceId);
+    if (bound) return bound;
+  }
+  let nearest: Source | undefined;
+  let nearestRange = Infinity;
+  for (const source of state.sources) {
+    const range = creep.pos.getRangeTo(source);
+    if (range < nearestRange) {
+      nearest = source;
+      nearestRange = range;
+    }
+  }
+  return nearest;
+}
+
 /**
  * Harvester role - Collects energy from sources and delivers to spawn/extensions/towers
  * When energy storage is full, builds first and otherwise upgrades the controller
@@ -131,24 +170,48 @@ export const run = (creep: Creep, state: RoomState): void => {
   } else {
     // 投递中不占矿位，回到采集态时重新认领。
     delete creep.memory.miningSpot;
-    // 投递中：优先回充 spawn/extensions/towers，其次 storage；全部满时建造或升级，直到能量为 0。
-    if (!deliverEnergy(creep, state)) {
-      // Priority 2: 与 builder 共用同一目标：进度比例最高者，比例相同 extension → road → 其它。
-      const constructionSites = state.constructionSites;
-      if (constructionSites.length > 0) {
-        const targetId = pickBuildTargetId(constructionSites, { sources: state.sources, spawns: state.spawns });
-        const target = targetId ? constructionSites.find((site) => site.id === targetId) : undefined;
-        if (target) {
-          creep.say("🚧 build");
-          if (creep.build(target) == ERR_NOT_IN_RANGE) {
-            moveCreepTo(creep, target, { range: 1, visualizePathStyle: { stroke: "#00ff00" } });
+
+    // Priority 2: 与 builder 共用同一目标：进度比例最高者，比例相同 extension → road → 其它。
+    // 先选出 fallback，投递时用完整行程比较是否值得折返，而不是有空位就掉头。
+    const constructionSites = state.constructionSites;
+    const buildTargetId = constructionSites.length > 0 ? pickBuildTargetId(constructionSites, { sources: state.sources, spawns: state.spawns }) : undefined;
+    const buildTarget = buildTargetId ? constructionSites.find((site) => site.id === buildTargetId) : undefined;
+    const controller = creep.room.controller;
+    const fallbackPos = buildTarget?.pos ?? controller?.pos;
+    const returnSource = findReturnSource(creep, state);
+    const hasFreeProductionStructure = state.structures.some(
+      (structure) =>
+        (structure.structureType === STRUCTURE_SPAWN || structure.structureType === STRUCTURE_EXTENSION) &&
+        structure.store.getFreeCapacity(RESOURCE_ENERGY) > 0,
+    );
+    const accept =
+      fallbackPos && returnSource
+        ? (target: EnergyDeliveryTarget) => {
+            // spawn/ext 没满时先填产兵结构；容器/存储只接收多余能量。
+            if (target.structureType === STRUCTURE_CONTAINER || target.structureType === STRUCTURE_STORAGE) {
+              return !hasFreeProductionStructure;
+            }
+            return preferEnergyDelivery({
+              toTarget: creep.pos.getRangeTo(target),
+              targetToSource: target.pos.getRangeTo(returnSource.pos),
+              toFallback: creep.pos.getRangeTo(fallbackPos),
+              fallbackToSource: fallbackPos.getRangeTo(returnSource.pos),
+            });
           }
-          return;
+        : undefined;
+
+    // 投递中：spawn/extensions 优先；低 tower 用于防御可插队；container/storage 只在产兵结构全满后接收。
+    // 远处 ext 被抽空时，只有投递行程不超过就地 fallback 才折返，避免控制器与基地间长途往返。
+    if (!deliverEnergy(creep, state, accept)) {
+      if (buildTarget) {
+        creep.say("🚧 build");
+        if (creep.build(buildTarget) == ERR_NOT_IN_RANGE) {
+          moveCreepTo(creep, buildTarget, { range: 1, visualizePathStyle: { stroke: "#00ff00" } });
         }
+        return;
       }
 
       // Priority 3: 没有工地时把剩余能量持续投入控制器，直到能量为 0。
-      const controller = creep.room.controller;
       if (controller) {
         creep.say("⚡ upgrade");
         if (creep.upgradeController(controller) == ERR_NOT_IN_RANGE) {

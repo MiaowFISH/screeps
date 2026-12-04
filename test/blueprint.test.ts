@@ -19,7 +19,9 @@ function key(x: number, y: number): string {
 
 function blueprintTerrain(target: RoomBlueprint): BlueprintTerrain {
   const plain = new Set<string>();
-  for (const point of [...target.extensions, ...target.roads]) plain.add(key(point.x, point.y));
+  for (const point of [...target.extensions, ...target.roads, ...(target.containers ?? []), ...(target.removedContainers ?? [])]) {
+    plain.add(key(point.x, point.y));
+  }
   return { plain, swamp: new Set(), wall: new Set() };
 }
 
@@ -31,11 +33,12 @@ function allBlueprintSites(): BlueprintSite[] {
   return [
     ...blueprint.extensions.map((point, index) => site(`ext-${index}`, point.x, point.y, "extension")),
     ...blueprint.roads.map((point, index) => site(`road-${index}`, point.x, point.y, "road")),
+    ...(blueprint.containers ?? []).map((point, index) => site(`container-${index}`, point.x, point.y, "container")),
   ];
 }
 
 describe("nextBlueprintAction / E28S57", () => {
-  it("builds the first two extensions, then roads, then the remaining extensions", () => {
+  it("builds the first two extensions, then roads, then the remaining extensions, then containers", () => {
     expect(EARLY_EXTENSION_COUNT).toBe(2);
     // 与线上一致的已建成 road：跳过这些后第一条缺失 road 才是 (35,39)。
     const built = new Set(["29,34", "30,39", "35,38", "30,38", "30,37", "35,37", "30,36", "31,36", "34,36", "32,36", "30,35", "28,33", "33,36"]);
@@ -70,6 +73,25 @@ describe("nextBlueprintAction / E28S57", () => {
       x: 27,
       y: 30,
     });
+
+    // 剩余 extension 全部有工地后，才轮到 container。
+    for (const [index, point] of blueprint.extensions.slice(EARLY_EXTENSION_COUNT).entries()) {
+      if (built.has(key(point.x, point.y))) continue;
+      if (sites.some((existing) => existing.x === point.x && existing.y === point.y)) continue;
+      sites.push(site(`remaining-ext-${index}`, point.x, point.y, "extension"));
+    }
+    const firstContainer = blueprint.containers?.[0];
+    if (!firstContainer) throw new Error("missing blueprint container");
+    expect(nextBlueprintAction(blueprint, built, sites, terrain, sites.length)).toEqual({
+      kind: "build",
+      structureType: "container",
+      x: firstContainer.x,
+      y: firstContainer.y,
+    });
+
+    // 唯一一个 container 已有工地后，蓝图不再产生新动作。
+    sites.push(site("container-0", firstContainer.x, firstContainer.y, "container"));
+    expect(nextBlueprintAction(blueprint, built, sites, terrain, sites.length)).toEqual({ kind: "none" });
   });
 
   it("skips blueprint cells that already have a built structure or a construction site", () => {
@@ -115,6 +137,70 @@ describe("nextBlueprintAction / E28S57", () => {
       x: 20,
       y: 24,
       structureType: "road",
+    });
+  });
+
+  it("keeps container sites outside the blueprint", () => {
+    const sites = [site("source-container", 34, 40, "container")];
+
+    // 蓝图外 container 可能用于 source 采集，不能按“蓝图外工地”清掉。
+    expect(nextBlueprintAction(blueprint, new Set(), sites, blueprintTerrain(blueprint), sites.length).kind).toBe("build");
+  });
+
+  it("removes container sites that were removed from the blueprint", () => {
+    const active = blueprint.containers?.[0];
+    const retired = blueprint.removedContainers?.[0];
+    if (!active || !retired) throw new Error("missing blueprint containers");
+    const sites = [
+      site("active-container", active.x, active.y, "container"),
+      site("retired-container", retired.x, retired.y, "container"),
+      site("source-container", 34, 40, "container"),
+    ];
+
+    expect(nextBlueprintAction(blueprint, new Set(), sites, blueprintTerrain(blueprint), sites.length)).toEqual({
+      kind: "remove",
+      siteId: "retired-container",
+      x: retired.x,
+      y: retired.y,
+      structureType: "container",
+    });
+
+    // 撤掉的工地清完后，蓝图外 source container 与唯一活跃 container 都保留。
+    const afterRemoval = [sites[0], sites[2]];
+    expect(nextBlueprintAction(blueprint, new Set(), afterRemoval, blueprintTerrain(blueprint), afterRemoval.length).kind).toBe("build");
+  });
+
+  it("builds containers on swamp and skips wall or occupied cells", () => {
+    const custom: RoomBlueprint = {
+      rcl: 2,
+      spawn: { x: 1, y: 1 },
+      sources: [{ x: 9, y: 9 }],
+      extensions: [],
+      roads: [],
+      containers: [
+        { x: 2, y: 2 },
+        { x: 3, y: 3 },
+        { x: 4, y: 4 },
+      ],
+    };
+    const terrain: BlueprintTerrain = {
+      plain: new Set([key(4, 4)]),
+      swamp: new Set([key(3, 3)]),
+      wall: new Set([key(2, 2)]),
+    };
+
+    expect(nextBlueprintAction(custom, new Set(), [], terrain, 0)).toEqual({
+      kind: "build",
+      structureType: "container",
+      x: 3,
+      y: 3,
+    });
+
+    expect(nextBlueprintAction(custom, new Set([key(3, 3)]), [], terrain, 0)).toEqual({
+      kind: "build",
+      structureType: "container",
+      x: 4,
+      y: 4,
     });
   });
 

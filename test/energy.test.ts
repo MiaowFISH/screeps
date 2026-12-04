@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  MIN_WITHDRAW_ENERGY,
   SPAWN_ENERGY_RESERVE,
   canWithdrawEnergy,
   filterEnergyPickups,
   getWithdrawAllowance,
   getWithdrawAmount,
   ENERGY_WAIT_TICKS,
+  hasRefillSupply,
   shouldWaitForEnergy,
 } from "../src/room/energy";
 
@@ -34,12 +34,26 @@ describe("shouldWaitForEnergy", () => {
   });
 });
 
+describe("hasRefillSupply", () => {
+  const base = { harvesterCount: 1, energyCapacityAvailable: 350, hasContainer: false };
+
+  it("waits while a harvester can deliver to a container or extension", () => {
+    expect(hasRefillSupply(base)).toBe(true);
+    expect(hasRefillSupply({ ...base, energyCapacityAvailable: SPAWN_ENERGY_RESERVE, hasContainer: true })).toBe(true);
+  });
+
+  it("gives up when there is no harvester or no structure workers can withdraw from", () => {
+    expect(hasRefillSupply({ ...base, harvesterCount: 0 })).toBe(false);
+    expect(hasRefillSupply({ ...base, energyCapacityAvailable: SPAWN_ENERGY_RESERVE })).toBe(false);
+  });
+});
+
 describe("canWithdrawEnergy", () => {
-  it("requires an extension to cover the planned withdraw", () => {
-    expect(canWithdrawEnergy(structure(STRUCTURE_EXTENSION, 10), 50)).toBe(false);
+  it("accepts any non-empty extension, including leftovers", () => {
+    expect(canWithdrawEnergy(structure(STRUCTURE_EXTENSION, 10), 50)).toBe(true);
     expect(canWithdrawEnergy(structure(STRUCTURE_EXTENSION, 50), 50)).toBe(true);
     expect(canWithdrawEnergy(structure(STRUCTURE_EXTENSION, 20), 20)).toBe(true);
-    // RCL2 extension 容量 50，2C creep 的空位可能是 100；按单次最小支取量 50 接受。
+    // RCL2 extension 容量 50，2C creep 的空位可能是 100；有能量就取。
     expect(canWithdrawEnergy(structure(STRUCTURE_EXTENSION, 50), 100)).toBe(true);
   });
 
@@ -56,8 +70,8 @@ describe("canWithdrawEnergy", () => {
   it("allows storage and containers as energy sources", () => {
     expect(canWithdrawEnergy(structure(STRUCTURE_STORAGE, 1000), 50)).toBe(true);
     expect(canWithdrawEnergy(structure(STRUCTURE_CONTAINER, 50), 50)).toBe(true);
-    expect(canWithdrawEnergy(structure(STRUCTURE_CONTAINER, 10), 50)).toBe(false);
-    // 空位不足 50 时按实际空位要求，取到零头也比跑空趟强。
+    expect(canWithdrawEnergy(structure(STRUCTURE_CONTAINER, 10), 50)).toBe(true);
+    // 零头也取，避免把能量留在结构里。
     expect(canWithdrawEnergy(structure(STRUCTURE_STORAGE, 10), 10)).toBe(true);
   });
 
@@ -73,14 +87,14 @@ describe("canWithdrawEnergy", () => {
 });
 
 describe("filterEnergyPickups", () => {
-  it("keeps only extensions that can cover the planned withdraw, in input order", () => {
+  it("keeps every non-empty extension, in input order", () => {
     const extensionA = structure(STRUCTURE_EXTENSION, 50);
     const tower = structure(STRUCTURE_TOWER, 900);
     const emptyExtension = structure(STRUCTURE_EXTENSION, 0);
     const extensionB = structure(STRUCTURE_EXTENSION, 25);
     const smallExtension = structure(STRUCTURE_EXTENSION, 10);
 
-    expect(filterEnergyPickups([extensionA, tower, emptyExtension, extensionB, smallExtension], 20)).toEqual([extensionA, extensionB]);
+    expect(filterEnergyPickups([extensionA, tower, emptyExtension, extensionB, smallExtension], 20)).toEqual([extensionA, extensionB, smallExtension]);
   });
 
   it("includes storage and containers as valid sources", () => {
@@ -113,16 +127,16 @@ describe("getWithdrawAmount", () => {
     expect(getWithdrawAmount(100, 300)).toBe(0);
   });
 
-  it("skips a trip below the minimum withdraw", () => {
-    expect(getWithdrawAmount(100, SPAWN_ENERGY_RESERVE + MIN_WITHDRAW_ENERGY - 1)).toBe(0);
-    expect(getWithdrawAmount(100, SPAWN_ENERGY_RESERVE + MIN_WITHDRAW_ENERGY)).toBe(MIN_WITHDRAW_ENERGY);
+  it("takes the room allowance even when it is a small leftover", () => {
+    expect(getWithdrawAmount(100, SPAWN_ENERGY_RESERVE + 26)).toBe(26);
+    expect(getWithdrawAmount(20, SPAWN_ENERGY_RESERVE + 50)).toBe(20);
   });
 
   it("caps the amount at the room allowance", () => {
     expect(getWithdrawAmount(300, 550)).toBe(250);
   });
 
-  it("takes the full free capacity when it is below the minimum", () => {
-    expect(getWithdrawAmount(20, SPAWN_ENERGY_RESERVE + MIN_WITHDRAW_ENERGY)).toBe(20);
+  it("caps at free capacity when the room has more allowance", () => {
+    expect(getWithdrawAmount(20, 550)).toBe(20);
   });
 });

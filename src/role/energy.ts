@@ -19,7 +19,7 @@ export function isWorking(wasWorking: boolean, energy: number, freeCapacity: num
   return energy > 0 && (wasWorking || freeCapacity === 0);
 }
 
-export type EnergyDeliveryTarget = StructureSpawn | StructureExtension | StructureTower | StructureStorage;
+export type EnergyDeliveryTarget = StructureSpawn | StructureExtension | StructureTower | StructureStorage | StructureContainer;
 
 export interface EnergyDeliveryLike {
   id: string;
@@ -31,72 +31,100 @@ export interface EnergyDeliveryLike {
   };
 }
 
-/** 已建成且还有能量空间的可投递结构：spawn/extension/tower/storage。 */
-export function isEnergyDeliveryTarget(structure: AnyOwnedStructure): structure is EnergyDeliveryTarget {
+/** 已建成且还有能量空间的可投递结构：spawn/extension/tower/storage/container。 */
+export function isEnergyDeliveryTarget(structure: AnyStructure): structure is EnergyDeliveryTarget {
   return (
     (structure.structureType === STRUCTURE_SPAWN ||
       structure.structureType === STRUCTURE_EXTENSION ||
       structure.structureType === STRUCTURE_TOWER ||
-      structure.structureType === STRUCTURE_STORAGE) &&
+      structure.structureType === STRUCTURE_STORAGE ||
+      structure.structureType === STRUCTURE_CONTAINER) &&
     structure.store.getFreeCapacity(RESOURCE_ENERGY) > 0
   );
 }
 
 /**
- * 投递优先级：0 spawn/extension（产兵缓冲），1 低于阈值的 tower，2 storage，3 其余 tower 余量。
+ * 投递优先级：0 spawn/extension（产兵缓冲），1 低于阈值的 tower，2 container，3 storage，4 其余 tower 余量。
  */
 export function energyDeliveryPriority(target: EnergyDeliveryLike): number {
   if (target.structureType === STRUCTURE_SPAWN || target.structureType === STRUCTURE_EXTENSION) return 0;
   if (target.structureType === STRUCTURE_TOWER) {
     const energy = target.store.getUsedCapacity?.(RESOURCE_ENERGY) ?? 0;
-    return energy < TOWER_ENERGY_PRIORITY_THRESHOLD ? 1 : 3;
+    return energy < TOWER_ENERGY_PRIORITY_THRESHOLD ? 1 : 4;
   }
-  if (target.structureType === STRUCTURE_STORAGE) return 2;
-  return 3;
+  if (target.structureType === STRUCTURE_CONTAINER) return 2;
+  if (target.structureType === STRUCTURE_STORAGE) return 3;
+  return 4;
+}
+
+export interface EnergyTargetOptions<T> {
+  /** container 同 fill 时的稳定排序；通常传离 spawn 距离与固定坐标，保证多个 creep 填同一个容器。 */
+  containerRank?: (target: T) => number;
 }
 
 /**
- * 纯函数：按投递优先级分组，组内取最近；同优先级距离相同时保持输入顺序。
+ * 纯函数：按投递优先级分组；container 先填已有能量最多的一个（fill），fill 相同按 containerRank，再按距离。
+ * 其它结构组内取最近；同距离保持输入顺序。
  * range 由调用方注入，便于脱离 RoomPosition 测试；excluded 用于同 tick 失败后重试下一个目标。
  */
-export function pickEnergyTarget<T extends EnergyDeliveryLike>(targets: readonly T[], range: (target: T) => number, excluded?: ReadonlySet<string>): T | undefined {
+export function pickEnergyTarget<T extends EnergyDeliveryLike>(
+  targets: readonly T[],
+  range: (target: T) => number,
+  excluded?: ReadonlySet<string>,
+  options: EnergyTargetOptions<T> = {},
+): T | undefined {
   let best: T | undefined;
   let bestPriority = Infinity;
+  let bestFill = -1;
+  let bestRank = Infinity;
   let bestRange = Infinity;
 
   for (const target of targets) {
     if (excluded?.has(target.id)) continue;
     if ((target.store.getFreeCapacity(RESOURCE_ENERGY) ?? 0) <= 0) continue;
     const priority = energyDeliveryPriority(target);
+    const fill = target.structureType === STRUCTURE_CONTAINER ? (target.store.getUsedCapacity?.(RESOURCE_ENERGY) ?? 0) : 0;
+    const rank = target.structureType === STRUCTURE_CONTAINER ? (options.containerRank?.(target) ?? 0) : 0;
     const distance = range(target);
-    if (priority < bestPriority || (priority === bestPriority && distance < bestRange)) {
+    if (
+      priority < bestPriority ||
+      (priority === bestPriority && (fill > bestFill || (fill === bestFill && (rank < bestRank || (rank === bestRank && distance < bestRange)))))
+    ) {
       best = target;
       bestPriority = priority;
+      bestFill = fill;
+      bestRank = rank;
       bestRange = distance;
     }
   }
   return best;
 }
 
-/** 选一个能量投递目标：spawn/extension → 低能量 tower → storage → tower 余量。 */
-export function findEnergyTarget(creep: Creep, state: RoomState, excluded?: ReadonlySet<string>): EnergyDeliveryTarget | undefined {
-  const targets = state.structures.filter(isEnergyDeliveryTarget);
-  return pickEnergyTarget(
-    targets,
-    (target) => creep.pos.getRangeTo(target),
-    excluded,
-  );
+/** 选一个能量投递目标：spawn/extension → 低能量 tower → container（优先填满一个）→ storage → tower 余量。 */
+export function findEnergyTarget(
+  creep: Creep,
+  state: RoomState,
+  excluded?: ReadonlySet<string>,
+  accept?: (target: EnergyDeliveryTarget) => boolean,
+): EnergyDeliveryTarget | undefined {
+  const spawn = state.spawns?.[0];
+  const targets = [...state.structures, ...state.containers].filter(isEnergyDeliveryTarget).filter((target) => accept?.(target) ?? true);
+  return pickEnergyTarget(targets, (target) => creep.pos.getRangeTo(target), excluded, {
+    // fill 相同按离 spawn 距离，再用固定坐标顺序，保证所有 creep 选同一个容器。
+    containerRank: (target) => (spawn ? spawn.pos.getRangeTo(target) : 0) * 10_000 + target.pos.x * 100 + target.pos.y,
+  });
 }
 
 /**
  * 投递能量：有目标就 transfer，不在射程则移动过去。
  * 目标在快照之后被同伴填满时排除它并重试下一个候选，而不是直接放弃本 tick。
+ * accept 在选目标阶段过滤候选项（例如“只为值得折返的目标掉头”）。
  * 返回 true 表示本 tick 已处理（移动或 transfer 成功）；没有目标返回 false。
  */
-export function deliverEnergy(creep: Creep, state: RoomState): boolean {
+export function deliverEnergy(creep: Creep, state: RoomState, accept?: (target: EnergyDeliveryTarget) => boolean): boolean {
   const attempted = new Set<string>();
   for (;;) {
-    const target = findEnergyTarget(creep, state, attempted);
+    const target = findEnergyTarget(creep, state, attempted, accept);
     if (!target) return false;
     const result = creep.transfer(target, RESOURCE_ENERGY);
     if (result === ERR_NOT_IN_RANGE) {
@@ -157,10 +185,9 @@ function withdrawFromGroup<T extends EnergyPickup & Structure>(creep: Creep, tar
 }
 
 /**
- * builder/upgrader 取能，按优先级分组：
- * 1. spawn/extension 的产兵盈余（房间能量减去 spawnReserve）；
- * 2. storage（不属于产兵缓冲，余额可自由支取）；
- * 3. container。
+ * builder/upgrader 取能：
+ * - 容器建成后：只从 container/storage 取能，spawn/extension 留给产兵；
+ * - 还没有容器：使用 extension 的产兵盈余（允许取零头），再 storage。
  * 组内最近目标失败时换下一个候选，不把本次 tick 让给采集。
  * 返回 true 表示本 tick 已处理（在移动或已取到能量）；没有额度或没有目标时交给采集。
  */
@@ -168,23 +195,26 @@ export function withdrawEnergy(creep: Creep, state: RoomState): boolean {
   const freeCapacity = creep.store.getFreeCapacity(RESOURCE_ENERGY);
   if (freeCapacity <= 0) return false;
 
-  const spawnAmount = getWithdrawAmount(freeCapacity, state.room.energyAvailable, state.spawnReserve);
-  if (spawnAmount > 0) {
-    const spawnTargets = filterEnergyPickups(
-      state.structures.filter((structure) => structure.structureType !== STRUCTURE_STORAGE),
-      spawnAmount,
-    );
-    if (withdrawFromGroup(creep, spawnTargets, spawnAmount)) return true;
+  // 容器建成后，worker 只吃 container/storage，ext 的能量全部留给 spawn 产兵。
+  if (state.containers.length === 0) {
+    const extensionAmount = getWithdrawAmount(freeCapacity, state.room.energyAvailable, state.spawnReserve);
+    if (extensionAmount > 0) {
+      const extensionTargets = filterEnergyPickups(
+        state.structures.filter((structure) => structure.structureType === STRUCTURE_EXTENSION),
+        extensionAmount,
+      );
+      if (withdrawFromGroup(creep, extensionTargets, extensionAmount)) return true;
+    }
   }
+
+  const containerTargets = filterEnergyPickups(state.containers, freeCapacity);
+  if (withdrawFromGroup(creep, containerTargets, freeCapacity)) return true;
 
   const storageTargets = filterEnergyPickups(
     state.structures.filter((structure) => structure.structureType === STRUCTURE_STORAGE),
     freeCapacity,
   );
-  if (withdrawFromGroup(creep, storageTargets, freeCapacity)) return true;
-
-  const containerTargets = filterEnergyPickups(state.containers, freeCapacity);
-  return withdrawFromGroup(creep, containerTargets, freeCapacity);
+  return withdrawFromGroup(creep, storageTargets, freeCapacity);
 }
 
 /**

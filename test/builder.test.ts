@@ -57,6 +57,71 @@ describe("builder run", () => {
     expect(creep.memory.building).toBe(true);
   });
 
+  it("waits with a partial load while harvesters can still deliver", () => {
+    const source = { id: "source1", energy: 3000, pos: { x: 35, y: 32 } };
+    const creep = {
+      memory: {} as CreepMemory,
+      store: { [RESOURCE_ENERGY]: 50, getFreeCapacity: () => 50 },
+      pos: { getRangeTo: () => 1 },
+      repair: vi.fn<() => number>(() => OK),
+      upgradeController: vi.fn<() => number>(() => OK),
+      harvest: vi.fn<() => number>(() => OK),
+      moveTo: vi.fn<() => number>(() => OK),
+      say: vi.fn<() => void>(),
+      room: { controller: null, energyAvailable: 300, energyCapacityAvailable: 350 },
+    };
+    const state = {
+      room: creep.room,
+      structures: [],
+      containers: [],
+      constructionSites: [],
+      sources: [source],
+      spawns: [],
+      damagedStructures: [],
+      creeps: [{ spawning: false, memory: { role: CreepRole.HARVESTER } }],
+      spawningMemories: [],
+    } as unknown as RoomState;
+
+    run(creep as unknown as Creep, state);
+
+    expect(creep.memory.building).not.toBe(true);
+    expect(creep.repair).not.toHaveBeenCalled();
+    expect(creep.harvest).not.toHaveBeenCalled();
+    expect(creep.say).toHaveBeenCalledWith("⏳");
+  });
+
+  it("uses the partial load only when no harvester can deliver", () => {
+    const road = { structureType: STRUCTURE_ROAD, hits: 3000, hitsMax: 5000 };
+    const creep = {
+      memory: {} as CreepMemory,
+      store: { [RESOURCE_ENERGY]: 50, getFreeCapacity: () => 50 },
+      pos: { getRangeTo: () => 1 },
+      repair: vi.fn<() => number>(() => OK),
+      upgradeController: vi.fn<() => number>(() => OK),
+      harvest: vi.fn<() => number>(() => OK),
+      moveTo: vi.fn<() => number>(() => OK),
+      say: vi.fn<() => void>(),
+      room: { controller: null, energyAvailable: 300, energyCapacityAvailable: 350 },
+    };
+    const state = {
+      room: creep.room,
+      structures: [],
+      containers: [],
+      constructionSites: [],
+      sources: [],
+      spawns: [],
+      damagedStructures: [road],
+      creeps: [],
+      spawningMemories: [],
+    } as unknown as RoomState;
+
+    run(creep as unknown as Creep, state);
+
+    expect(creep.memory.building).toBe(true);
+    expect(creep.repair).toHaveBeenCalledWith(road);
+    expect(creep.harvest).not.toHaveBeenCalled();
+  });
+
   it("waits near extensions until a harvester delivers, then clears the counter", () => {
     let extensionEnergy = 0;
     let carried = 0;
