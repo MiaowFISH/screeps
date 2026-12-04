@@ -17,7 +17,7 @@ function fillProduction(creep: Creep, state: RoomState): boolean {
 }
 
 export function runControllerCarrier(creep: Creep, state: RoomState, logistics: LogisticsState): void {
-  const { hub, controllerBox, controllerSite, layout } = logistics;
+  const { hub, controllerBox, controllerSite, layout, longLoad } = logistics;
   const cargo = creep.store[RESOURCE_ENERGY];
   const emergency =
     state.room.energyAvailable < (state.spawnReserve ?? 300) &&
@@ -27,7 +27,7 @@ export function runControllerCarrier(creep: Creep, state: RoomState, logistics: 
   if (cargo > 0) {
     if (emergency && fillProduction(creep, state)) return;
     if (!controllerBox && !controllerSite) {
-      if (hub && moveToTile(creep, layout.longLoad)) creep.transfer(hub, RESOURCE_ENERGY);
+      if (hub && moveToTile(creep, longLoad)) creep.transfer(hub, RESOURCE_ENERGY);
       return;
     }
     if (!moveToTile(creep, layout.longUnload)) return;
@@ -43,7 +43,7 @@ export function runControllerCarrier(creep: Creep, state: RoomState, logistics: 
     return;
   }
 
-  if (!hub || !moveToTile(creep, layout.longLoad)) return;
+  if (!hub || !moveToTile(creep, longLoad)) return;
   const requestAt = (state.room.controller?.level ?? 0) >= 3 ? 800 : 700;
   const needsDelivery = controllerBox ? controllerBox.store[RESOURCE_ENERGY] <= requestAt : !!controllerSite;
   if (!needsDelivery && !emergency) return;

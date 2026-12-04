@@ -1,11 +1,13 @@
 import { CreepRole } from "../types.js";
 import { getBodyCost, getCarrierBody, getCreepBody } from "../utils/body.js";
+import type { Coord } from "./build.js";
 import { SPAWN_ENERGY_RESERVE } from "./energy.js";
-import { LOGISTICS_LAYOUTS, MINE_JOBS, UPGRADE_JOBS, type LogisticsJob, type LogisticsLayout, type MineJob } from "./logisticsLayout.js";
+import { LOGISTICS_LAYOUTS, MINE_JOBS, selectLongLoad, UPGRADE_JOBS, type LogisticsJob, type LogisticsLayout, type MineJob } from "./logisticsLayout.js";
 import type { RoomState } from "./roomState.js";
 
 export interface LogisticsState {
   layout: LogisticsLayout;
+  longLoad: Coord;
   hub?: StructureContainer;
   controllerBox?: StructureContainer;
   controllerSite?: ConstructionSite;
@@ -58,7 +60,8 @@ export function collectLogistics(state: RoomState): LogisticsState | undefined {
     }
   }
   for (const creeps of workers.values()) creeps.sort((left, right) => (left.ticksToLive ?? Infinity) - (right.ticksToLive ?? Infinity));
-  return { layout, hub, controllerBox, controllerSite, mines, workers, pending, builders, controllerWithdrawn: 0, hubWithdrawn: 0 };
+  const longLoad = selectLongLoad(layout, state.roads ?? []);
+  return { layout, longLoad, hub, controllerBox, controllerSite, mines, workers, pending, builders, controllerWithdrawn: 0, hubWithdrawn: 0 };
 }
 
 export function getLogisticsBody(job: LogisticsJob | CreepRole.BUILDER, capacity: number, maxTier: boolean): BodyPartConstant[] {

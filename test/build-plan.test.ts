@@ -115,6 +115,7 @@ function blueprintStructures(idPrefix: string, extra: FakeStructure[] = [], rcl 
     ...(rcl >= 3 ? (blueprint.rcl3Extensions ?? []) : []).map((point, index) =>
       structure(STRUCTURE_EXTENSION, point.x, point.y, `${idPrefix}-rcl3-ext-${index}`),
     ),
+    ...(rcl >= 3 ? (blueprint.rcl3Roads ?? []) : []).map((point, index) => structure(STRUCTURE_ROAD, point.x, point.y, `${idPrefix}-rcl3-road-${index}`)),
     ...(rcl >= 3 ? (blueprint.rcl3Containers ?? []) : []).map((point, index) =>
       structure(STRUCTURE_CONTAINER, point.x, point.y, `${idPrefix}-rcl3-container-${index}`),
     ),

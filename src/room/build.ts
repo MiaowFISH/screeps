@@ -704,7 +704,12 @@ function blueprintPlanSignature(state: RoomState, blueprint: RoomBlueprint, mySi
     .map(({ pos }) => positionKey(pos.x, pos.y))
     .sort()
     .join(";");
-  return `blueprint:${blueprint.rcl}:${rcl}:${state.structures.length}:${mySiteCount}:${roadCount}:${containers}:${blueprint.containers?.length ?? 0}`;
+  const extensions = state.structures
+    .filter(({ structureType }) => structureType === STRUCTURE_EXTENSION)
+    .map(({ pos }) => positionKey(pos.x, pos.y))
+    .sort()
+    .join(";");
+  return `blueprint:${blueprint.rcl}:${rcl}:${state.structures.length}:${mySiteCount}:${roadCount}:${containers}:${extensions}`;
 }
 
 /**
@@ -730,16 +735,21 @@ function planBlueprintConstruction(state: RoomState, blueprint: RoomBlueprint): 
   const terrain = collectTerrainSnapshot(state.room);
   const roads = state.roads ?? (state.room.find(FIND_STRUCTURES, { filter: (structure) => structure.structureType === STRUCTURE_ROAD }) as StructureRoad[]);
   const built = collectOccupied(state, roads);
-  const sites: BlueprintSite[] = state.constructionSites.map((site) => ({
-    id: site.id,
-    structureType: site.structureType,
-    x: site.pos.x,
-    y: site.pos.y,
-  }));
+  const sites: BlueprintSite[] = state.constructionSites
+    .filter(({ my }) => my)
+    .map((site) => ({
+      id: site.id,
+      structureType: site.structureType,
+      x: site.pos.x,
+      y: site.pos.y,
+    }));
+  const rcl = state.room.controller?.level ?? 0;
+  const extensions = state.structures.filter(({ structureType }) => structureType === STRUCTURE_EXTENSION);
   const action = nextBlueprintAction(blueprint, built, sites, terrain, mySiteCount, {
-    rcl: state.room.controller?.level ?? 0,
+    rcl,
     roads: new Set(roads.map(({ pos }) => `${pos.x},${pos.y}`)),
     containers: new Set(state.containers.map(({ pos }) => `${pos.x},${pos.y}`)),
+    extensionSlots: { limit: getStructureTargets(rcl).extension, built: new Map(extensions.map(({ id, pos }) => [positionKey(pos.x, pos.y), id])) },
   });
 
   if (action.kind === "remove") {
@@ -748,6 +758,20 @@ function planBlueprintConstruction(state: RoomState, blueprint: RoomBlueprint): 
     const result = site.remove();
     if (result !== OK) {
       console.log(`[blueprint] ${state.room.name} remove ${action.structureType}@${action.x},${action.y} failed: ${result}`);
+    }
+    return true;
+  }
+
+  if (action.kind === "retireExtension") {
+    const extension = extensions.find(({ id }) => id === action.structureId);
+    if (!extension || state.hostiles.length > 0) return true;
+    const result = extension.destroy();
+    if (result !== OK) {
+      const key = `blueprint:${state.room.name}:retire:${extension.id}`;
+      if (!loggedBuildFailures.has(key)) {
+        loggedBuildFailures.add(key);
+        console.log(`[blueprint] ${state.room.name} retire extension@${action.x},${action.y} failed: ${result}`);
+      }
     }
     return true;
   }

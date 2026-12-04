@@ -28,6 +28,7 @@ function blueprintTerrain(target: RoomBlueprint): BlueprintTerrain {
     ...target.roads,
     ...(target.containers ?? []),
     ...(target.rcl3Extensions ?? []),
+    ...(target.rcl3Roads ?? []),
     ...(target.rcl3Containers ?? []),
     ...(target.removedContainers ?? []),
   ]) {
@@ -115,10 +116,20 @@ describe("nextBlueprintAction / E28S57", () => {
     expect(nextBlueprintAction(blueprint, built, [], terrain, 0, { rcl: 3, roads, containers })).toEqual({
       kind: "build",
       structureType: "extension",
-      x: 29,
+      x: 28,
       y: 29,
     });
     for (const extension of pointKeys(blueprint.rcl3Extensions ?? [])) built.add(extension);
+    expect(nextBlueprintAction(blueprint, built, [], terrain, 0, { rcl: 3, roads, containers })).toEqual({
+      kind: "build",
+      structureType: "road",
+      x: 27,
+      y: 27,
+    });
+    for (const tile of pointKeys(blueprint.rcl3Roads ?? [])) {
+      built.add(tile);
+      roads.add(tile);
+    }
     expect(nextBlueprintAction(blueprint, built, [], terrain, 0, { rcl: 3, roads, containers })).toEqual({
       kind: "build",
       structureType: "container",
@@ -133,6 +144,41 @@ describe("nextBlueprintAction / E28S57", () => {
       x: 35,
       y: 38,
     });
+  });
+
+  it("replaces the obsolete extension sites on the new branch and keeps the old building until four replacements are built", () => {
+    const roads = new Set(pointKeys(blueprint.roads));
+    const containers = new Set(pointKeys(blueprint.containers ?? []));
+    const builtExtensions = new Map(pointKeys(blueprint.extensions).map((tile) => [tile, tile]));
+    builtExtensions.set("29,29", "old-extension");
+    const occupied = new Set([...roads, ...containers, ...builtExtensions.keys()]);
+    const terrain = blueprintTerrain(blueprint);
+    const runtime = { rcl: 3, roads, containers, extensionSlots: { limit: 10, built: builtExtensions } };
+    const stale = site("stale-extension-site", 31, 31, "extension");
+    expect(nextBlueprintAction(blueprint, occupied, [stale], terrain, 1, runtime)).toEqual({
+      kind: "remove",
+      siteId: stale.id,
+      x: 31,
+      y: 31,
+      structureType: "extension",
+    });
+
+    const replacements = blueprint.rcl3Extensions!.slice(0, 4);
+    const pending = replacements.map(({ x, y }) => site(key(x, y), x, y, "extension"));
+    expect(nextBlueprintAction(blueprint, occupied, pending, terrain, pending.length, runtime)).toEqual({
+      kind: "build",
+      structureType: "road",
+      x: 27,
+      y: 27,
+    });
+    for (const tile of pointKeys(replacements)) {
+      occupied.add(tile);
+      builtExtensions.set(tile, tile);
+    }
+    expect(nextBlueprintAction(blueprint, occupied, [], terrain, 0, runtime)).toEqual({ kind: "retireExtension", structureId: "old-extension", x: 29, y: 29 });
+    occupied.delete("29,29");
+    builtExtensions.delete("29,29");
+    expect(nextBlueprintAction(blueprint, occupied, [], terrain, 0, runtime)).toEqual({ kind: "build", structureType: "extension", x: 30, y: 33 });
   });
 
   it("skips blueprint cells that already have a built structure or a construction site", () => {

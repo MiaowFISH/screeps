@@ -1,10 +1,19 @@
 import { describe, expect, it } from "vitest";
 
 import { getLogisticsBody, refillAmount } from "../src/room/logistics";
+import { E28S57_LOGISTICS, E28S57_NORTH_ROAD, selectLongLoad } from "../src/room/logisticsLayout";
 import { CreepRole } from "../src/types";
 import { getBodyCost, getCreepBody } from "../src/utils/body";
 
 describe("E28S57 logistics", () => {
+  it("switches to the north dock only while every road in its approach is built", () => {
+    const roads = E28S57_NORTH_ROAD.map((pos) => ({ pos }));
+    expect(selectLongLoad(E28S57_LOGISTICS, [])).toEqual({ x: 30, y: 32 });
+    const incomplete = roads.filter(({ pos }) => pos.x !== 29);
+    expect(selectLongLoad(E28S57_LOGISTICS, incomplete)).toEqual({ x: 30, y: 32 });
+    expect(selectLongLoad(E28S57_LOGISTICS, roads)).toEqual({ x: 31, y: 31 });
+  });
+
   it("provides the controller carrier with 350 or 400 energy and keeps its full cargo at road speed", () => {
     for (const [capacity, cargo, maxTier] of [
       [550, 7, false],

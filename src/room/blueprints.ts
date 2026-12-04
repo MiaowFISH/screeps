@@ -1,5 +1,5 @@
 import type { Coord } from "./build.js";
-import { E28S57_LOGISTICS, MINE_JOBS } from "./logisticsLayout.js";
+import { E28S57_LOGISTICS, E28S57_NORTH_ROAD, MINE_JOBS } from "./logisticsLayout.js";
 
 /**
  * 固定房间蓝图：由玩家用 room planner 导出，代码只负责按顺序补齐工地。
@@ -15,7 +15,9 @@ export interface RoomBlueprint {
   roads: Coord[];
   containers?: Coord[];
   rcl3Extensions?: Coord[];
+  rcl3Roads?: readonly Coord[];
   rcl3Containers?: Coord[];
+  retiredExtensions?: Coord[];
   /** 已从蓝图撤掉、但仍需清理旧工地的 container 格；不参与建造。 */
   removedContainers?: Coord[];
 }
@@ -82,13 +84,21 @@ export const ROOM_BLUEPRINTS: Record<string, RoomBlueprint> = {
     ],
     containers: [E28S57_LOGISTICS.hub, E28S57_LOGISTICS.controllerBox],
     rcl3Extensions: [
+      { x: 28, y: 29 },
+      { x: 29, y: 30 },
+      { x: 30, y: 31 },
+      { x: 29, y: 34 },
+      { x: 30, y: 33 },
+    ],
+    rcl3Roads: E28S57_NORTH_ROAD,
+    rcl3Containers: MINE_JOBS.map((job) => E28S57_LOGISTICS.mines[job].box),
+    retiredExtensions: [
       { x: 29, y: 29 },
       { x: 30, y: 30 },
       { x: 31, y: 31 },
       { x: 32, y: 32 },
       { x: 32, y: 33 },
     ],
-    rcl3Containers: MINE_JOBS.map((job) => E28S57_LOGISTICS.mines[job].box),
     removedContainers: [
       { x: 28, y: 29 },
       { x: 29, y: 30 },
@@ -114,7 +124,15 @@ export interface BlueprintSite {
 export type BlueprintAction =
   | { kind: "build"; structureType: "extension" | "road" | "container"; x: number; y: number }
   | { kind: "remove"; siteId: string; x: number; y: number; structureType: string }
+  | { kind: "retireExtension"; structureId: string; x: number; y: number }
   | { kind: "none" };
+
+interface BlueprintRuntime {
+  rcl: number;
+  roads: ReadonlySet<string>;
+  containers: ReadonlySet<string>;
+  extensionSlots?: { limit: number; built: ReadonlyMap<string, string> };
+}
 
 /** 引擎允许的玩家工地上限；planConstruction 用房间内己方工地数与此比较。 */
 export const CONSTRUCTION_SITE_LIMIT = 100;
@@ -138,7 +156,7 @@ export function blueprintRoadKeys(roomName: string): ReadonlySet<string> {
   if (!blueprint) return EMPTY_BLUEPRINT_ROADS;
   const cached = blueprintRoadKeyCache.get(roomName);
   if (cached) return cached;
-  const keys = new Set(blueprint.roads.map((point) => blueprintKey(point)));
+  const keys = new Set([...blueprint.roads, ...(blueprint.rcl3Roads ?? [])].map(blueprintKey));
   blueprintRoadKeyCache.set(roomName, keys);
   return keys;
 }
@@ -154,8 +172,8 @@ function nearestSourceDistance(point: Coord, sources: readonly Coord[]): number 
 }
 
 interface BlueprintPlan {
-  /** 蓝图当前要建的格（extension + road + container），用于识别蓝图外工地。 */
-  plannedKeys: ReadonlySet<string>;
+  extensionKeys: ReadonlySet<string>;
+  roadKeys: ReadonlySet<string>;
   /** 已撤掉 container 的格：只清理这些格上的旧工地，不参与建造。 */
   removedContainerKeys: ReadonlySet<string>;
   /** road 的建造顺序：source 距离 → spawn 距离 → 蓝图内原顺序；建造期间不变。 */
@@ -169,12 +187,8 @@ function blueprintPlan(blueprint: RoomBlueprint): BlueprintPlan {
   const cached = blueprintPlanCache.get(blueprint);
   if (cached) return cached;
 
-  const plannedKeys = new Set<string>();
-  for (const point of blueprint.extensions) plannedKeys.add(blueprintKey(point));
-  for (const point of blueprint.roads) plannedKeys.add(blueprintKey(point));
-  for (const point of blueprint.containers ?? []) plannedKeys.add(blueprintKey(point));
-  for (const point of blueprint.rcl3Extensions ?? []) plannedKeys.add(blueprintKey(point));
-  for (const point of blueprint.rcl3Containers ?? []) plannedKeys.add(blueprintKey(point));
+  const extensionKeys = new Set([...blueprint.extensions, ...(blueprint.rcl3Extensions ?? [])].map(blueprintKey));
+  const roadKeys = new Set([...blueprint.roads, ...(blueprint.rcl3Roads ?? [])].map(blueprintKey));
 
   const removedContainerKeys = new Set<string>();
   for (const point of blueprint.removedContainers ?? []) removedContainerKeys.add(blueprintKey(point));
@@ -195,7 +209,7 @@ function blueprintPlan(blueprint: RoomBlueprint): BlueprintPlan {
     })
     .map(({ point }) => point);
 
-  const plan: BlueprintPlan = { plannedKeys, removedContainerKeys, orderedRoads };
+  const plan: BlueprintPlan = { extensionKeys, roadKeys, removedContainerKeys, orderedRoads };
   blueprintPlanCache.set(blueprint, plan);
   return plan;
 }
@@ -212,9 +226,9 @@ export function nextBlueprintAction(
   sites: readonly BlueprintSite[],
   terrain: BlueprintTerrain,
   siteCount: number,
-  runtime?: { rcl: number; roads: ReadonlySet<string>; containers: ReadonlySet<string> },
+  runtime?: BlueprintRuntime,
 ): BlueprintAction {
-  const { plannedKeys, removedContainerKeys, orderedRoads } = blueprintPlan(blueprint);
+  const { extensionKeys, roadKeys, removedContainerKeys, orderedRoads } = blueprintPlan(blueprint);
 
   for (const site of sites) {
     const key = `${site.x},${site.y}`;
@@ -222,8 +236,8 @@ export function nextBlueprintAction(
       if (removedContainerKeys.has(key)) return { kind: "remove", siteId: site.id, x: site.x, y: site.y, structureType: site.structureType };
       continue;
     }
-    if (site.structureType !== "extension" && site.structureType !== "road") continue;
-    if (!plannedKeys.has(key)) return { kind: "remove", siteId: site.id, x: site.x, y: site.y, structureType: site.structureType };
+    const allowed = site.structureType === "extension" ? extensionKeys : site.structureType === "road" ? roadKeys : undefined;
+    if (allowed && !allowed.has(key)) return { kind: "remove", siteId: site.id, x: site.x, y: site.y, structureType: site.structureType };
   }
 
   if (siteCount >= CONSTRUCTION_SITE_LIMIT) return { kind: "none" };
@@ -239,13 +253,16 @@ export function nextBlueprintAction(
     return { kind: "build", structureType: "extension", x: point.x, y: point.y };
   }
 
-  for (const point of orderedRoads) {
-    const key = blueprintKey(point);
-    if (siteKeys.has(key) || runtime?.roads.has(key) || (built.has(key) && !runtime?.containers.has(key))) continue;
-    if (terrain.wall.has(key)) continue;
-    if (!terrain.plain.has(key) && !terrain.swamp.has(key)) continue;
-    return { kind: "build", structureType: "road", x: point.x, y: point.y };
-  }
+  const nextRoad = (points: readonly Coord[]): BlueprintAction | undefined => {
+    for (const point of points) {
+      const key = blueprintKey(point);
+      if (siteKeys.has(key) || runtime?.roads.has(key) || (built.has(key) && !runtime?.containers.has(key))) continue;
+      if (terrain.wall.has(key) || (!terrain.plain.has(key) && !terrain.swamp.has(key))) continue;
+      return { kind: "build", structureType: "road", x: point.x, y: point.y };
+    }
+  };
+  const initialRoad = nextRoad(orderedRoads);
+  if (initialRoad) return initialRoad;
 
   for (const point of remainingExtensions) {
     const key = blueprintKey(point);
@@ -266,11 +283,23 @@ export function nextBlueprintAction(
   if (initialContainer) return initialContainer;
 
   if ((runtime?.rcl ?? blueprint.rcl) < 3) return { kind: "none" };
-  for (const point of blueprint.rcl3Extensions ?? []) {
+  const extensionSites = sites.filter(({ structureType }) => structureType === "extension");
+  const slots = runtime?.extensionSlots;
+  const canPlaceExtension = !slots || slots.built.size + extensionSites.length < slots.limit;
+  const nextExtension = (blueprint.rcl3Extensions ?? []).find((point) => {
     const key = blueprintKey(point);
-    if (built.has(key) || siteKeys.has(key)) continue;
-    if (terrain.wall.has(key) || !terrain.plain.has(key)) continue;
-    return { kind: "build", structureType: "extension", x: point.x, y: point.y };
+    return !built.has(key) && !siteKeys.has(key) && !terrain.wall.has(key) && terrain.plain.has(key);
+  });
+  if (canPlaceExtension && nextExtension) return { kind: "build", structureType: "extension", ...nextExtension };
+
+  if (slots && extensionSites.length === 0) {
+    const extensionsComplete = [...extensionKeys].every((key) => slots.built.has(key));
+    if (extensionsComplete || (!canPlaceExtension && nextExtension)) {
+      for (const point of blueprint.retiredExtensions ?? []) {
+        const structureId = slots.built.get(blueprintKey(point));
+        if (structureId) return { kind: "retireExtension", structureId, ...point };
+      }
+    }
   }
-  return nextContainer(blueprint.rcl3Containers ?? []) ?? { kind: "none" };
+  return nextRoad(blueprint.rcl3Roads ?? []) ?? nextContainer(blueprint.rcl3Containers ?? []) ?? { kind: "none" };
 }
