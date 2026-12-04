@@ -23,6 +23,12 @@ export function sameTile(first: { x: number; y: number }, second: { x: number; y
   return first.x === second.x && first.y === second.y;
 }
 
+/** 空载长驳到达装货位后，本 tick 留在原地等货或取能。 */
+export function parkedControllerCarrierTile(logistics: LogisticsState | undefined): Coord | undefined {
+  const carrier = logistics?.workers.get("controller-carrier")?.[0];
+  if (logistics && carrier && carrier.store[RESOURCE_ENERGY] === 0 && sameTile(carrier.pos, logistics.longLoad)) return logistics.longLoad;
+}
+
 export function collectLogistics(state: RoomState): LogisticsState | undefined {
   const layout = LOGISTICS_LAYOUTS[state.room.name];
   if (!layout || (state.room.controller?.level ?? 0) < 2) return;
@@ -99,16 +105,35 @@ function nextAssignment(state: RoomState, logistics: LogisticsState): Assignment
   const legacy = [...state.creeps.filter(({ spawning }) => !spawning).map(({ memory }) => memory), ...state.spawningMemories];
   const mobile = legacy.filter(({ role, logisticsJob }) => role === CreepRole.HARVESTER && !logisticsJob);
   const availableMines = MINE_JOBS.filter((job) => logistics.mines[job]);
-  const activeMines = new Set(MINE_JOBS.filter((job) => shortActive && logistics.workers.has(job)).map((job) => logistics.mines[job]?.source.id));
+  const activeMines = new Set(availableMines.filter((job) => shortActive && logistics.workers.has(job)).map((job) => logistics.mines[job]!.source.id));
   const mobileSources = state.sources.filter(({ id }) => !activeMines.has(id));
-  const pendingBuilder = state.spawningMemories.some(({ role }) => role === CreepRole.BUILDER);
-  const canRefill = mobile.length > 0 || (shortActive && availableMines.length > 0);
+  const stockedMine = availableMines.some((job) => logistics.mines[job]!.box.store[RESOURCE_ENERGY] > 0);
+  const canRefill = mobile.length > 0 || activeMines.size > 0 || (shortActive && stockedMine);
   if (!canRefill && logistics.pending.has("mine-carrier")) return;
-  if (!canRefill && availableMines.some((job) => logistics.mines[job]!.box.store[RESOURCE_ENERGY] > 0) && needsWorker(logistics, "mine-carrier", 35)) {
+  if (!canRefill && stockedMine && needsWorker(logistics, "mine-carrier", 35)) {
     return { role: CreepRole.CARRIER, job: "mine-carrier", emergency: true };
   }
   if (!canRefill) return { role: CreepRole.HARVESTER, source: state.sources[0], emergency: true };
 
+  if (shortActive) {
+    for (const job of availableMines) {
+      if (needsWorker(logistics, job, 65)) return { role: CreepRole.HARVESTER, job, source: logistics.mines[job]!.source };
+    }
+  }
+  // 先让每座还靠移动采集的矿源有人，再补到每座两名；已在孵化的采集员也计入。
+  let nextSource: Source | undefined;
+  let fewestHarvesters = 2;
+  for (const source of mobileSources) {
+    const assigned = mobile.filter(({ sourceId }) => sourceId === source.id).length;
+    if (assigned < fewestHarvesters) {
+      nextSource = source;
+      fewestHarvesters = assigned;
+    }
+  }
+  if (nextSource) return { role: CreepRole.HARVESTER, source: nextSource, emergency: fewestHarvesters === 0 };
+  if (availableMines.length && needsWorker(logistics, "mine-carrier", 45)) return { role: CreepRole.CARRIER, job: "mine-carrier" };
+
+  const pendingBuilder = state.spawningMemories.some(({ role }) => role === CreepRole.BUILDER);
   if (logistics.controllerSite && logistics.builders.length === 0 && !pendingBuilder) return { role: CreepRole.BUILDER };
   if ((logistics.controllerSite || logistics.controllerBox) && needsWorker(logistics, "controller-carrier", 60)) {
     return { role: CreepRole.CARRIER, job: "controller-carrier" };
@@ -119,17 +144,6 @@ function nextAssignment(state: RoomState, logistics: LogisticsState): Assignment
     }
   } else if (!legacy.some(({ role }) => role === CreepRole.UPGRADER)) {
     return { role: CreepRole.UPGRADER };
-  }
-  if (availableMines.length && needsWorker(logistics, "mine-carrier", 45)) return { role: CreepRole.CARRIER, job: "mine-carrier" };
-  if (shortActive) {
-    for (const job of availableMines) {
-      if (needsWorker(logistics, job, 65)) return { role: CreepRole.HARVESTER, job, source: logistics.mines[job]!.source };
-    }
-  }
-  for (const source of mobileSources) {
-    if (mobile.filter(({ sourceId }) => sourceId === source.id).length < 2) {
-      return { role: CreepRole.HARVESTER, source };
-    }
   }
   const needsBuild =
     state.constructionSites.some(({ my }) => my) || [...state.containers, ...(state.roads ?? [])].some(({ hits, hitsMax }) => hits < hitsMax * 0.8);

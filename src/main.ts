@@ -5,12 +5,13 @@ import { runLogisticsWorker } from "./role/logisticsWorker.js";
 import * as UpgraderRole from "./role/upgrader.js";
 import { planConstruction } from "./room/build.js";
 import { isRoomEnabled } from "./room/config.js";
+import { parkedControllerCarrierTile } from "./room/logistics.js";
 import { collectRoomState, type RoomState } from "./room/roomState.js";
 import { runSpawn } from "./room/spawn.js";
 import { runTower } from "./room/tower.js";
 import { buildMemoryStats } from "./stats.js";
 import { CreepRole } from "./types.js";
-import { getMovementStats } from "./utils/path.js";
+import { getMovementStats, reserveMovementTile } from "./utils/path.js";
 
 type RoleRunner = (creep: Creep, state: RoomState) => void;
 
@@ -130,7 +131,10 @@ function runTick(): void {
     const room = Game.rooms[roomName];
     if (!room.controller?.my) continue;
     if (!isRoomEnabled(Memory, room.name)) continue;
-    states.push(collectRoomState(room, creepsByRoom.get(room.name) ?? EMPTY_CREEPS));
+    const state = collectRoomState(room, creepsByRoom.get(room.name) ?? EMPTY_CREEPS);
+    const occupiedDock = parkedControllerCarrierTile(state.logistics);
+    if (occupiedDock) reserveMovementTile(room.name, occupiedDock);
+    states.push(state);
   }
 
   cleanInactiveRoomMemory(

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { CONSTRUCTION_SITE_PENALTY, buildMovementMatrix, creepTileCost, movementTileCost, tileTimeCost } from "../src/utils/path";
+import { buildMovementMatrix, creepTileCost, movementTileCost, tileTimeCost } from "../src/utils/path";
 
 class FakeCostMatrix {
   private readonly costs = new Map<string, number>();
@@ -26,6 +26,7 @@ interface FakeStructure {
 
 interface FakeSite extends FakeStructure {
   id: string;
+  my: boolean;
 }
 
 interface FakeRoomOptions {
@@ -69,6 +70,7 @@ beforeEach(() => {
   vi.stubGlobal("FIND_CONSTRUCTION_SITES", FIND_CONSTRUCTION_SITES);
   vi.stubGlobal("FIND_SOURCES", FIND_SOURCES);
   vi.stubGlobal("FIND_MINERALS", FIND_MINERALS);
+  vi.stubGlobal("OBSTACLE_OBJECT_TYPES", ["extension"]);
 });
 
 afterEach(() => {
@@ -146,21 +148,21 @@ describe("buildMovementMatrix sharing", () => {
 });
 
 describe("buildMovementMatrix construction sites", () => {
-  it("keeps blocking-type sites walkable with a small penalty instead of 255", () => {
+  it("blocks owned extension sites and keeps road sites and foreign sites walkable", () => {
     const room = makeRoom("W3N3", {
       sites: [
-        { id: "ext", structureType: "extension", pos: { x: 1, y: 1 } },
-        { id: "road", structureType: "road", pos: { x: 2, y: 1 } },
+        { id: "ext", structureType: "extension", pos: { x: 1, y: 1 }, my: true },
+        { id: "road", structureType: "road", pos: { x: 2, y: 1 }, my: true },
+        { id: "foreign", structureType: "extension", pos: { x: 3, y: 1 }, my: false },
       ],
     });
 
     const matrix = buildMovementMatrix(room, 2, 1);
     const plain = movementTileCost(2, "plain", 1);
 
-    expect(matrix.get(1, 1)).toBe(plain + CONSTRUCTION_SITE_PENALTY);
-    expect(matrix.get(1, 1)).toBeLessThan(255);
-    // road 工地按所在地形计费，不额外加惩罚。
+    expect(matrix.get(1, 1)).toBe(255);
     expect(matrix.get(2, 1)).toBe(plain);
+    expect(matrix.get(3, 1)).toBe(plain);
   });
 });
 

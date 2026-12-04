@@ -34,6 +34,8 @@ flowchart TD
 
 `E28S57` 的固定物流由 `src/room/logisticsLayout.ts` 定义。RCL2 先从基地箱 `(31,32)` 为控制器箱 `(25,14)` 的施工供能，长驳在 `(26,15)` 给 `(26,14)` 上的 Builder 交货。箱子建成后，两名 Upgrader 在 `(24,13)` 和 `(25,13)` 固定取用控制器箱，手头还能升级两 tick 时就预约补货。同一 tick 的两个取能请求共享库存账，箱子存量低于阈值时长驳再发车。
 
+固定物流产兵优先维持采集和矿区运力，再补建造、长驳和升级岗位。尚未由固定矿工和短驳接管的矿源优先各补一名移动 Harvester，再各补到两名。空缺矿源的首名移动 Harvester 用当前能量选择可负担的身体，已在孵化的 Harvester 计入矿源配额。
+
 RCL3 蓝图在 `(28,29)`、`(29,30)`、`(30,31)`、`(29,34)`、`(30,33)` 增加五座 Extension，并在道路 `(35,38)`、`(30,39)` 上叠建矿箱。旧 Extension 工地按类型清理。等可用名额里的新工地完工后，再逐座拆除列入迁移的旧 Extension，为最后的工地腾位。Builder 在基地箱 `(31,32)` 上施工。等 `(27,27)` 至 `(31,31)` 的五格斜路全部建成，长驳改到 `(31,31)` 装货，短驳仍在 `(31,33)` 卸货。道路缺一格时长驳回到 `(30,32)` 装货。每座可用矿箱由一个固定 Harvester 采集，短驳优先补 Spawn/Extension，余量送到基地箱。原有矿工在切换期间继续供能，岗位在换班前孵化接替者。
 
 source 分配：harvester 只在产兵时用 `PathFinder` 计算 spawn → source（goal 为 `{ pos, range: 1 }`）成本与 8 邻域可采矿站位容量，然后分两阶段选择：先保证每个 `!incomplete && capacity > 0` 的 source 至少 1 人（取 cost 最小者），再在未满 source（`assigned < capacity`）中最小化 `cost * (assigned + 1)`；全满时回退 assigned 最少者，全部 incomplete 时回退全局 assigned 最少者且每房每次只 log 一次。成本矩阵与 role 移动共用 body 耗时模型：按该 harvester 的 MOVE 数 m 计算 `max(2m, 疲劳)`（road 1 / plain 2 / swamp 10），已建成 road 降为 `2m`；低 MOVE 的 creep 在沼泽更慢，因而更倾向沿 road 的 source。选定后固定 `sourceId`；builder 不固定 source（upgrader 已不采矿），按 `crowd / capacity` 动态选最不拥挤且未满的 source（crowd = 绑定该 source 的 harvester 数 + 该 source 8 邻域内其余己方 creep 数，含孵化中 memory，同一 creep 不重复计），并列取距 creep 最近者，全满回退 crowd 最少者；需要能量时先从有存量的 extension withdraw，tower 不作取能目标，spawn 默认也不作取能目标。`RoomState.sources` 已按 `spawn.pos.getRangeTo(source)` 升序排序，无 spawn 时保持原序。
@@ -51,7 +53,11 @@ builder 能量等待：builder 与 upgrader 一样装满才进入工作态——
 
 手动布局：不再自动拆墙、不再自动创建 road。`Memory.rooms[room].manualLayout` 为 true 时 `planConstruction` 直接返回；E28S57 已接入固定蓝图，因此蓝图分支先于该短路生效。人工墙（含 71 个 hits≈6M 的螺旋墙）在移动矩阵中与其它 blocking structure 一样是 255，是否拆除/改线由玩家决定，避免 builder 把时间耗在高血量墙上。road 工地只由玩家或蓝图放置；`collectRoadPositions` 仍把已建成 road 与手动 road 工地并入邻接判定，供 extension/tower/storage 的选址使用。
 
-统一移动：`src/utils/path.ts` 的 `moveCreepTo` 用同一 body 耗时矩阵寻路；工地按建成后的结构判断可走性（road/container/rampart/extractor 工地可走，其它工地 255），只有已建成 road 才降疲劳。目标本身是工地时，调用方仍传 `range: 1`，PathFinder 的 goal 用相邻格判定，因此 255 的目标格不会让路径 incomplete。直线段改为「先对角后正交」的 8 邻接通路（任意斜率最多 1 次转向），拉直用动态规划在总成本不增加的前提下最小化转向数。矩阵包含其它 creep：引擎同 tick 结算移动并允许对向交换位置，leader 检查的是目标格下一 tick 是否仍被占据，因此 creep 永不为 255；`fatigue > 0`（上一 tick 移动过）成本 0，`fatigue === 0` 成本 1（可能是满速 MOVE 后归零），两档都低于 plain 的最低成本 2，不会为了躲一个 creep 绕路。已建成 road 的真实耗时仍是 `tileTimeCost(m, "road")`，但移动矩阵额外减 1 点（`ROAD_TIE_BREAK_DISCOUNT`）：时间确实更短的绕路仍按总成本选，road 与 plain 真实耗时相同时优先 road，避免 PathFinder 的等成本解随其它 creep 位置变化而切过 plain。连续 3 tick 同格且零疲劳时随机尝试相邻可走格脱困，最多 3 次，覆盖对方原地工作导致交换失败的情况；脱困会排除其他 creep 当前占用的格，并优先选择能缩短到当前目标 Chebyshev 距离的格（斜向一步同时缩短两轴），没有更近格时才随机。到达目标时清理 `creep.memory.stuck`。矩阵缓存和同 tick 寻路缓存按 tick 清空；拉直后的完整路径另用模块级 `Map<creepId, {goalKey, range, path, createdTick}>` 跨 tick 复用最多 50 tick：目标/range 不变、当前格仍在路径上、剩余段没有 255、且未过期时直接 `moveByPath` 剩余段；被推挤、路径走完、目标变化或下一格被阻挡才重新寻路。`Memory.stats.movement` 记录本 tick 新算路径数、总转向数与最大转向数。`moveByPath` 返回 `ERR_NOT_FOUND` 或 PathFinder 无完整路径时退回引擎 `moveTo`（依赖其拥塞重规划）。source/controller/结构/工地等调用点显式保留 `range: 1`。
+统一移动：`src/utils/path.ts` 的 `moveCreepTo` 按 body 计算房间移动成本。己方 `OBSTACLE_OBJECT_TYPES` 工地在矩阵中设为 255，可走工地按所在地形计费。只有已建道路降低疲劳，矩阵再给道路减 1 点以打破同耗时的平局。共享矩阵保留 creep 占位的低成本，允许引擎在同一 tick 结算交换位置。零疲劳的 creep 若仍停在原格，下一次移动会复制共享矩阵，把其它 creep 占用的格子设为 255，用这份矩阵校验缓存并重新寻路。连续 3 tick 原地且找不到完整路径时，可尝试相邻的空闲格脱困，优先走向更接近目标的格子。
+
+空载长驳正在当前装货位等待或取能时，tick 开始就把它所在格标成 255。新路径、缓存复用和引擎 `moveTo` 都避开这个格子。长驳装好货或离开后，下一 tick 恢复该格通常的占位成本。
+
+跨 tick 复用的路径最长保留 50 tick。复用要求目标和 range 一致、当前格仍在路径上且剩余段可通行。到达目标时清理该路径和 `Memory.creeps[name].stuck`。`Memory.stats.movement` 记录新算路径数和转向数。PathFinder 可用 `range: 1` 到达不可站立对象的相邻格，调用方按交互距离传 range。
 
 ## 模块职责
 
